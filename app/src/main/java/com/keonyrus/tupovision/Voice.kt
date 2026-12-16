@@ -7,6 +7,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.ToneGenerator
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -22,6 +23,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class Stt(private val context: Context, private val callbacks: Callbacks, private val onDevice: Boolean = false) {
   interface Callbacks {
+    fun onReady() {}
+
     fun onSpeechStart()
 
     fun onPartial(text: String)
@@ -34,16 +37,23 @@ class Stt(private val context: Context, private val callbacks: Callbacks, privat
   private var recognizer: SpeechRecognizer? = null
   // False once the current utterance has been delivered or cancelled, so late callbacks are dropped.
   private var active = false
+  private var generation = 0
+  var isReady = false
+    private set
+  var hasSpeechStarted = false
+    private set
+  val isActive: Boolean get() = active
 
   fun isAvailable(): Boolean = if (onDevice) SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
       else SpeechRecognizer.isRecognitionAvailable(context)
 
   fun start(languageTag: String) {
+    if (active) return // Never reset a recognizer that is already recording.
     val current =
         recognizer
             ?: (if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             else SpeechRecognizer.createSpeechRecognizer(context)).also {
-              it.setRecognitionListener(listener)
+              it.setRecognitionListener(listener(++generation))
               recognizer = it
             }
     val intent =
@@ -58,29 +68,47 @@ class Stt(private val context: Context, private val callbacks: Callbacks, privat
           putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
         }
     active = true
-    current.startListening(intent)
+    isReady = false
+    hasSpeechStarted = false
+    try {
+      current.startListening(intent)
+    } catch (e: Exception) {
+      destroy()
+      throw e
+    }
   }
 
-  fun cancel() {
-    active = false
-    recognizer?.cancel()
-  }
+  // A cancelled recognizer may still send callbacks. Dispose of that instance before restarting.
+  fun cancel() = destroy()
 
   fun destroy() {
     active = false
-    recognizer?.destroy()
+    isReady = false
+    hasSpeechStarted = false
+    generation++
+    val old = recognizer
     recognizer = null
+    old?.destroy()
   }
 
   private fun firstResult(bundle: Bundle?): String =
       bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
 
-  private val listener =
+  private fun listener(id: Int) =
       object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {}
+        private fun current() = active && generation == id
+
+        override fun onReadyForSpeech(params: Bundle?) {
+          if (!current() || isReady) return
+          isReady = true
+          callbacks.onReady()
+        }
 
         override fun onBeginningOfSpeech() {
-          if (active) callbacks.onSpeechStart()
+          if (!current()) return
+          hasSpeechStarted = true
+          isReady = true
+          callbacks.onSpeechStart()
         }
 
         override fun onRmsChanged(rmsdB: Float) {}
@@ -90,23 +118,43 @@ class Stt(private val context: Context, private val callbacks: Callbacks, privat
         override fun onEndOfSpeech() {}
 
         override fun onError(error: Int) {
-          if (!active) return
+          if (!current()) return
           active = false
+          isReady = false
+          hasSpeechStarted = false
           callbacks.onError(error)
         }
 
         override fun onResults(results: Bundle?) {
-          if (!active) return
+          if (!current()) return
           active = false
+          isReady = false
+          hasSpeechStarted = false
           callbacks.onFinal(firstResult(results))
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
-          if (active) callbacks.onPartial(firstResult(partialResults))
+          if (current()) callbacks.onPartial(firstResult(partialResults))
         }
 
         override fun onEvent(eventType: Int, params: Bundle?) {}
       }
+}
+
+/** Brief, quiet cue only when normal listening is ready; never during wake standby. */
+fun listeningCue(throughCallAudio: Boolean) {
+  Thread {
+    runCatching {
+      val stream = if (throughCallAudio) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
+      val tone = ToneGenerator(stream, 30)
+      try {
+        tone.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
+        Thread.sleep(120)
+      } finally {
+        tone.release()
+      }
+    }
+  }.apply { isDaemon = true }.start()
 }
 
 /** The phone's text-to-speech engine, fed sentence by sentence as the answer streams in. */
