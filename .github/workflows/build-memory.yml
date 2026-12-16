@@ -1,0 +1,45 @@
+name: Build Memory APK
+
+on:
+  push:
+    branches: [memory-enhanced]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memory-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build APK
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace assembleDebug 2>&1 | tee build.log
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: memory-build-log
+          path: build.log
+          if-no-files-found: ignore
+      - name: Prepare APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk tupo-vision-memory.apk
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: tupo-vision-memory-apk
+          path: tupo-vision-memory.apk
+          if-no-files-found: error

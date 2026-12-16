@@ -35,7 +35,7 @@ object ChatGptAuth {
   private const val TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token"
   private const val RESOURCE = "https://api.openai.com/v1"
   private const val DYNAMIC_CLIENT_ID = "dynamic_agent_client"
-  private const val AGENT_NAME = "Tupo Vision"
+  private const val AGENT_NAME = "Tupo Vision Memory"
   private const val PLAN_SCOPE = "chatgpt.tokens.use.direct"
   private const val SCOPE = "openid profile email offline_access resource.invoke $PLAN_SCOPE"
   private const val CALLBACK_PATH = "/auth/callback"
