@@ -174,6 +174,8 @@ object ChatGptAuth {
       } catch (e: TokenEndpointException) {
         throw e
       } catch (e: IOException) {
+        // A timeout or broken connection after sending the code is ambiguous; do not replay it.
+        if (e !is java.net.UnknownHostException && e !is java.net.ConnectException) throw e
         if (System.currentTimeMillis() > deadline) throw e
         if (!announced) {
           announced = true
@@ -221,20 +223,25 @@ object ChatGptAuth {
           respond(client.getOutputStream(), 404, "Not found", "")
           return@use
         }
-        val error = uri.getQueryParameter("error")
-        if (error != null) {
-          respond(client.getOutputStream(), 400, "ChatGPT not connected", "Error: $error")
-          throw AuthException("ChatGPT declined the sign-in: $error")
-        }
-        val code = uri.getQueryParameter("code")
         val state = uri.getQueryParameter("state")
-        val clientId = uri.getQueryParameter("client_id")?.trim()
-        if (code.isNullOrEmpty() || state != expectedState) {
-          // A stale tab or a stray request: answer it and keep waiting for the real one.
+        if (state != expectedState) {
+          // A stale tab must not terminate the current sign-in, even when it contains an error.
           respond(client.getOutputStream(), 400, "Unexpected reply", "Start the sign-in from the app again.")
           return@use
         }
-        if (clientId.isNullOrEmpty()) {
+        val error = uri.getQueryParameter("error")
+        if (error != null) {
+          // Do not echo untrusted query parameters into the callback HTML or diagnostics.
+          respond(client.getOutputStream(), 400, "ChatGPT not connected", "Authorization was not completed.")
+          throw AuthException("ChatGPT authorization was not completed")
+        }
+        val code = uri.getQueryParameter("code")
+        val clientId = uri.getQueryParameter("client_id")?.trim()
+        if (code.isNullOrEmpty()) {
+          respond(client.getOutputStream(), 400, "Unexpected reply", "Start the sign-in from the app again.")
+          return@use
+        }
+        if (clientId.isNullOrEmpty() || clientId == DYNAMIC_CLIENT_ID) {
           respond(client.getOutputStream(), 400, "ChatGPT not connected", "The reply has no client id.")
           throw AuthException("The ChatGPT reply has no client id")
         }
@@ -290,8 +297,8 @@ object ChatGptAuth {
           connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
           val status = connection.responseCode
           if (status !in 200..299) {
-            val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            throw TokenEndpointException(status, "Sign-in error ($status): ${text.take(300)}")
+            // Never include raw token-endpoint responses in user-facing logs.
+            throw TokenEndpointException(status, "Sign-in error (HTTP $status)")
           }
           JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
         } finally {
