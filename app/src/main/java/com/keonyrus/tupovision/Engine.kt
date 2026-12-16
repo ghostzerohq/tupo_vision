@@ -84,7 +84,7 @@ data class UiState(
     val models: List<String> = FALLBACK_MODELS,
     val glassesMic: Boolean = true,
     val photoMode: Boolean = false,
-    val wakeWord: String = "",
+    val wakeWord: String = "", // legacy UI only; never gates speech
     val language: String = "en-US",
     /** True: live voice through Gemini Live. False: ChatGPT plan with on-phone speech. */
     val liveMode: Boolean = false,
@@ -159,7 +159,6 @@ object Engine {
   private var voiceActive = false
   private var turnJob: Job? = null
   private var errorStreak = 0
-  private var wakeActivated = false
   private var wakeStt: Stt? = null
   private var wakeJob: Job? = null
   private var wakeErrors = 0
@@ -192,7 +191,6 @@ object Engine {
           model = prefs.getString("model", DEFAULT_MODEL) ?: DEFAULT_MODEL,
           glassesMic = prefs.getBoolean("glasses_mic", true),
           photoMode = prefs.getBoolean("photo_mode", false),
-          wakeWord = prefs.getString("wake_word", "") ?: "",
           language = prefs.getString("language", null) ?: Locale.getDefault().toLanguageTag(),
           geminiKeySet = SecureStore.get(app, GEMINI_KEY) != null,
           liveMode = prefs.getBoolean("live_mode", false),
@@ -393,11 +391,8 @@ object Engine {
     prefs().edit().putBoolean("photo_mode", value).apply()
   }
 
-  fun setWakeWord(value: String) {
-    if (value != _state.value.wakeWord) wakeActivated = false
-    update { it.copy(wakeWord = value) }
-    prefs().edit().putString("wake_word", value).apply()
-  }
+  // Legacy UI compatibility until the obsolete field is removed in the next commit.
+  fun setWakeWord(value: String) { prefs().edit().remove("wake_word").apply() }
 
   fun setLanguage(value: String) {
     update { it.copy(language = value) }
@@ -799,7 +794,7 @@ object Engine {
       if (!_state.value.wakeStandby || _state.value.running) return
       wakeErrors = 0
       val words = speechWords(text).joinToString(" ")
-      if (words == "hey freya" || words == "hey freyja") {
+      if (words in setOf("hey freya", "hey freyja", "hey freia", "hey fraya", "hey freja", "hey freyah", "hey frey a", "hey frey uh")) {
         log("Voice wake phrase accepted")
         MediaWatch.beep(starting = true)
         start(null)
@@ -1020,7 +1015,6 @@ object Engine {
     stopWakeListener()
     update { it.copy(wakeStandby = keepWake) }
     voiceActive = false
-    wakeActivated = false
     stopInterruptMonitor()
     turnJob?.cancel()
     turnJob = null
@@ -1072,7 +1066,6 @@ object Engine {
   private fun startVoice() {
     if (voiceActive) return
     voiceActive = true
-    wakeActivated = _state.value.wakeStandby
     if (_state.value.liveMode) {
       startLive()
       return
@@ -1104,7 +1097,6 @@ object Engine {
   private fun pauseVoice(reason: String) {
     if (!voiceActive) return
     voiceActive = false
-    wakeActivated = false
     stopInterruptMonitor()
     turnJob?.cancel()
     turnJob = null
@@ -1153,7 +1145,7 @@ object Engine {
     val spokenSet = spoken.toSet()
     val novel = heard.count { it !in spokenSet }
     val phrase = heard.joinToString(" ")
-    val stopCommand = phrase in setOf("stop", "wait", "hold on", "freya stop", "wait a second")
+    val stopCommand = isEndCall(phrase) || phrase in setOf("stop", "wait", "hold on", "freya stop", "wait a second")
     if (spoken.joinToString(" ").contains(phrase)) return false
     return if (stopCommand) novel >= 1 else heard.size >= 3 && novel >= 2
   }
@@ -1254,6 +1246,10 @@ object Engine {
         }
       }
 
+  private fun isEndCall(phrase: String): Boolean =
+      phrase.removePrefix("hey ").removePrefix("freya ").removePrefix("freyja ") in
+          setOf("go to sleep", "end call", "end the call", "hang up", "hang up the call", "stop conversation", "stop the conversation")
+
   private fun onUtterance(text: String) {
     if (!voiceActive) return
     val heard = text.trim()
@@ -1261,30 +1257,14 @@ object Engine {
       listen()
       return
     }
-    if (_state.value.wakeStandby &&
-        speechWords(heard).joinToString(" ") in setOf("go to sleep", "freya go to sleep", "hey freya go to sleep")) {
-      log("Returning to voice wake standby")
-      shutdown(rearmWake = true)
+    if (isEndCall(speechWords(heard).joinToString(" "))) {
+      val rearm = _state.value.wakeStandby
+      log(if (rearm) "Returning to voice wake standby" else "Conversation ended by voice")
+      MediaWatch.beep(starting = false)
+      shutdown(rearmWake = rearm)
       return
     }
-    var question = heard
-    val wakeWord = _state.value.wakeWord.trim()
-    if (wakeWord.isNotEmpty() && !wakeActivated) {
-      // Activate once per conversation; subsequent questions do not need the name.
-      val match = Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(wakeWord) + "(?![\\p{L}\\p{N}])",
-          RegexOption.IGNORE_CASE).find(heard)
-      if (match == null) {
-        listen()
-        return
-      }
-      wakeActivated = true
-      question = heard.substring(match.range.last + 1).trim().trimStart(',', '.', '!', '?', ' ')
-      if (question.isEmpty()) {
-        listen()
-        return
-      }
-    }
-    turnJob = scope.launch { runTurn(question) }
+    turnJob = scope.launch { runTurn(heard) }
   }
 
   private suspend fun runTurn(question: String) {
