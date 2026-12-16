@@ -1,0 +1,67 @@
+name: Publish Memory v0.1.12 preview
+on:
+  push:
+    branches: [release-memory-v0.1.12]
+    paths: ['.github/workflows/publish-memory-v0.1.12.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency: publish-memory-v0.1.12
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: '49902534529'
+      ARTIFACT_ID: '17047147920'
+      SOURCE_SHA: 9f58acc5edd654f5428dd4b9a64b4e3976e95588
+      TAG: memory-v0.1.12
+    steps:
+      - name: Verify and download the exact successful build
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GH_REPO" == 'ghostzerohq/tupo_vision' ]]
+          [[ "$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .head_sha)" == "$SOURCE_SHA" ]]
+          [[ "$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .conclusion)" == success ]]
+          [[ "$(gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID" --jq .workflow_run.id)" == "$RUN_ID" ]]
+          [[ "$(gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID" --jq .expired)" == false ]]
+          mkdir -p dist
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID/zip" > build.zip
+          unzip -q build.zip -d dist
+          test "$(find dist -type f -name '*.apk' | wc -l)" -eq 1
+          apk="$(find dist -type f -name '*.apk')"
+          mv "$apk" TupoVision-Memory-v0.1.12.apk
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          aapt="$(dirname "$signer")/aapt"
+          test -x "$signer" && test -x "$aapt"
+          "$signer" verify --print-certs TupoVision-Memory-v0.1.12.apk | tee signature.txt
+          "$aapt" dump badging TupoVision-Memory-v0.1.12.apk > package.txt
+          grep -F "name='com.keonyrus.tupovision.memory'" package.txt
+          grep -F "versionName='0.1.12'" package.txt
+          sha256sum TupoVision-Memory-v0.1.12.apk > SHA256SUMS.txt
+      - name: Publish versioned prerelease without rebuilding
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to replace assets.'
+            exit 1
+          fi
+          cat > notes.md <<'EOF'
+          Tupo Vision Memory v0.1.12 — community preview of the developer-mode Android app for compatible Meta glasses.
+
+          This is the exact signed APK from successful Actions build 49902534529 (source commit 9f58acc5edd654f5428dd4b9a64b4e3976e95588). It is not a new build.
+
+          Features: Hey Freya wake phrase, experimental hands-free standby, voice-only fallback, optional encrypted persistent text memory, manually imported memory, and explicit web search where supported.
+
+          Install on Android 12+ with Meta Developer Mode and the Device Access Toolkit. Use your own AI account or Gemini key. See the repository README for setup, privacy and known limitations. Existing Memory users should install over the current app only if the signing certificate matches.
+
+          This community preview is not an official Meta or OpenAI app. Compatibility and account access may vary. Standby may increase battery use. Original MIT license and attribution apply.
+
+          SHA256SUMS.txt contains the APK checksum; signature.txt contains the signing certificate fingerprint. A preliminary source review is not a complete security audit.
+          EOF
+          gh release create "$TAG" TupoVision-Memory-v0.1.12.apk SHA256SUMS.txt signature.txt --target "$SOURCE_SHA" --title 'Tupo Vision Memory v0.1.12 (community preview)' --notes-file notes.md --prerelease --latest=false
