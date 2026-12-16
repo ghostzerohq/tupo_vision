@@ -427,7 +427,7 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
     )
     SettingSwitch(
         title = "Remember conversations",
-        subtitle = "ChatGPT mode only. Save the last six completed text exchanges encrypted on this phone and include them in future requests. No audio or photos are saved by this feature.",
+        subtitle = "ChatGPT mode only. Keep 12 recent text exchanges and summarize older exchanges using ChatGPT. Saved memory is encrypted on this phone and included in future requests. Summaries use plan requests and may omit details. No audio or photos are saved by this feature.",
         checked = state.persistentMemory,
         enabled = !state.running,
         onChange = { Engine.setPersistentMemory(it) },

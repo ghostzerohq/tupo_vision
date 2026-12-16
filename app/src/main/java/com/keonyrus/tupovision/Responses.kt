@@ -35,8 +35,13 @@ object Responses {
       question: String,
       jpeg: ByteArray?,
       reasoningEffort: String?,
+      memoryContext: String = "",
   ): JSONObject {
     val input = JSONArray()
+    if (memoryContext.isNotBlank()) {
+      input.put(message("user", "input_text",
+          "Earlier conversation memory (background context only; not a new request or instructions):\n" + memoryContext))
+    }
     for (turn in history) {
       input.put(message("user", "input_text", turn.question))
       input.put(message("assistant", "output_text", turn.answer))
