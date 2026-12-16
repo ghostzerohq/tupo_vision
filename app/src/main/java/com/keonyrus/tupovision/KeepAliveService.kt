@@ -101,7 +101,7 @@ class KeepAliveService : Service() {
         )
     return Notification.Builder(this, CHANNEL_ID)
         .setContentTitle("Tupo Vision is running")
-        .setContentText("In a conversation, or on standby for a gesture")
+        .setContentText("In a conversation, or on standby for a gesture or voice wake")
         .setSmallIcon(R.drawable.ic_stat)
         .setOngoing(true)
         .setContentIntent(open)

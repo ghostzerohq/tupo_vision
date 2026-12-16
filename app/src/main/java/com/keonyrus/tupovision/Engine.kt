@@ -96,6 +96,7 @@ data class UiState(
     val importedMemoryChars: Int = 0,
     /** A gesture on the glasses starts and stops the conversation. Not kept across restarts. */
     val standby: Boolean = false,
+    val wakeStandby: Boolean = false,
     val standbyAudio: String = "",
     /** Whether the user has granted the access needed to watch other apps' media sessions. */
     val mediaAccess: Boolean = false,
@@ -159,6 +160,9 @@ object Engine {
   private var turnJob: Job? = null
   private var errorStreak = 0
   private var wakeActivated = false
+  private var wakeStt: Stt? = null
+  private var wakeJob: Job? = null
+  private var wakeErrors = 0
   private var interruptListening = false
   private var interruptRetry: Job? = null
   private val spokenForEcho = StringBuilder()
@@ -267,6 +271,7 @@ object Engine {
   }
 
   fun unregister(activity: Activity) {
+    setWakeStandby(false)
     if (wearablesReady) Wearables.startUnregistration(activity)
   }
 
@@ -315,6 +320,7 @@ object Engine {
   }
 
   fun signOut() {
+    setWakeStandby(false)
     if (_state.value.running) stop()
     ChatGptAuth.signOut(app)
     clearMemory()
@@ -377,6 +383,7 @@ object Engine {
   }
 
   fun setGlassesMic(value: Boolean) {
+    if (!value) setWakeStandby(false)
     update { it.copy(glassesMic = value) }
     prefs().edit().putBoolean("glasses_mic", value).apply()
   }
@@ -398,6 +405,7 @@ object Engine {
   }
 
   fun setLiveMode(value: Boolean) {
+    if (value) setWakeStandby(false)
     update { it.copy(liveMode = value) }
     prefs().edit().putBoolean("live_mode", value).apply()
   }
@@ -652,6 +660,10 @@ object Engine {
    */
   fun setStandby(value: Boolean) {
     if (value == _state.value.standby) return
+    if (value && _state.value.wakeStandby) {
+      fail("Turn off voice wake standby before enabling gesture standby")
+      return
+    }
     if (!value) {
       MediaWatch.stop()
       update { it.copy(standby = false, standbyAudio = "") }
@@ -686,6 +698,128 @@ object Engine {
     }
     update { it.copy(standby = true, standbyAudio = glasses) }
     log("Standby on, watching ${_state.value.triggerPackage.trim()} while music goes to $glasses")
+  }
+
+  /** Arm from the visible screen only; never restart after a process kill. */
+  fun setWakeStandby(value: Boolean) {
+    if (value == _state.value.wakeStandby) return
+    if (!value) {
+      update { it.copy(wakeStandby = false) }
+      stopWakeListener()
+      if (!_state.value.running) {
+        AudioRouter.disable(app)
+        if (serviceStarted && !_state.value.standby) {
+          KeepAliveService.stop(app)
+          serviceStarted = false
+        }
+      }
+      log("Voice wake standby off")
+      return
+    }
+    val settings = _state.value
+    if (settings.running || settings.liveMode || !settings.signedIn ||
+        !settings.permissionsGranted || !settings.registered || !settings.glassesMic ||
+        settings.standby) {
+      fail("Stop the conversation, enable the glasses microphone, sign in to ChatGPT and turn off gesture standby first")
+      return
+    }
+    if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(app)) {
+      fail("On-device speech recognition is unavailable. Voice wake standby was not enabled.")
+      return
+    }
+    try {
+      if (!serviceStarted) KeepAliveService.start(app)
+      serviceStarted = true
+    } catch (e: Exception) {
+      fail("Could not start voice wake standby: ${e.message}")
+      return
+    }
+    wakeErrors = 0
+    update { it.copy(wakeStandby = true, error = null) }
+    beginWakeListening()
+  }
+
+  private fun stopWakeListener() {
+    wakeJob?.cancel()
+    wakeJob = null
+    wakeStt?.destroy()
+    wakeStt = null
+  }
+
+  private fun wakeStandbyFailed(reason: String) {
+    setWakeStandby(false)
+    fail(reason)
+  }
+
+  private fun beginWakeListening() {
+    stopWakeListener()
+    wakeJob = scope.launch {
+      delay(300)
+      if (!_state.value.wakeStandby || _state.value.running) return@launch
+      if (!AudioRouter.enable(app) || AudioRouter.inputDevice(app) == null) {
+        wakeStandbyFailed("Glasses microphone unavailable. Voice wake standby stopped.")
+        return@launch
+      }
+      if (!_state.value.wakeStandby || _state.value.running) {
+        if (!_state.value.running) AudioRouter.disable(app)
+        return@launch
+      }
+      val recognizer = Stt(app, wakeCallbacks, onDevice = true)
+      wakeStt = recognizer
+      log("Voice wake standby: listening on-device for Hey Freya")
+      startWakeUtterance()
+    }
+  }
+
+  private fun startWakeUtterance() {
+    if (!_state.value.wakeStandby || _state.value.running) return
+    if (AudioRouter.inputDevice(app) == null) {
+      wakeStandbyFailed("Glasses disconnected. Voice wake standby stopped.")
+      return
+    }
+    try {
+      wakeStt?.start(speechLanguage())
+    } catch (e: Exception) {
+      wakeStandbyFailed("On-device wake recognition failed: ${e.message}")
+    }
+  }
+
+  private fun retryWake(delayMs: Long) {
+    wakeJob?.cancel()
+    wakeJob = scope.launch {
+      delay(delayMs)
+      startWakeUtterance()
+    }
+  }
+
+  private val wakeCallbacks = object : Stt.Callbacks {
+    override fun onSpeechStart() {}
+    override fun onPartial(text: String) {}
+    override fun onFinal(text: String) {
+      if (!_state.value.wakeStandby || _state.value.running) return
+      wakeErrors = 0
+      val words = speechWords(text).joinToString(" ")
+      if (words == "hey freya" || words == "hey freyja") {
+        log("Voice wake phrase accepted")
+        MediaWatch.beep(starting = true)
+        start(null)
+      } else {
+        retryWake(250)
+      }
+    }
+    override fun onError(code: Int) {
+      if (!_state.value.wakeStandby || _state.value.running) return
+      when (code) {
+        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> retryWake(400)
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+          wakeStandbyFailed("Microphone permission lost. Voice wake standby stopped.")
+        else -> {
+          wakeErrors += 1
+          if (wakeErrors >= 5) wakeStandbyFailed("On-device recognition unavailable (error $code). Check offline speech language support.")
+          else retryWake(1200)
+        }
+      }
+    }
   }
 
   /** Called when the standby gesture arrives from the glasses. */
@@ -727,6 +861,10 @@ object Engine {
     if (!wearablesReady) {
       fail("Grant the Bluetooth and microphone permissions first")
       return
+    }
+    if (_state.value.wakeStandby) {
+      stopWakeListener()
+      AudioRouter.disable(app)
     }
     update { it.copy(running = true, phase = Phase.CONNECTING, error = null) }
     scope.launch {
@@ -877,7 +1015,10 @@ object Engine {
     if (_state.value.running && sessionStarted && streaming && !voiceActive) startVoice()
   }
 
-  private fun shutdown() {
+  private fun shutdown(rearmWake: Boolean = false) {
+    val keepWake = rearmWake && _state.value.wakeStandby
+    stopWakeListener()
+    update { it.copy(wakeStandby = keepWake) }
     voiceActive = false
     wakeActivated = false
     stopInterruptMonitor()
@@ -907,7 +1048,7 @@ object Engine {
     if (!_state.value.persistentMemory) history.clear()
     Frames.reset()
     // In standby the service stays up, waiting for the next gesture.
-    if (serviceStarted && !_state.value.standby) {
+    if (serviceStarted && !_state.value.standby && !keepWake) {
       KeepAliveService.stop(app)
       serviceStarted = false
     }
@@ -920,6 +1061,10 @@ object Engine {
           streamState = "—",
       )
     }
+    if (keepWake) {
+      wakeErrors = 0
+      beginWakeListening()
+    }
   }
 
   // ---- conversation: voice side ----
@@ -927,7 +1072,7 @@ object Engine {
   private fun startVoice() {
     if (voiceActive) return
     voiceActive = true
-    wakeActivated = false
+    wakeActivated = _state.value.wakeStandby
     if (_state.value.liveMode) {
       startLive()
       return
@@ -1114,6 +1259,12 @@ object Engine {
     val heard = text.trim()
     if (heard.isEmpty()) {
       listen()
+      return
+    }
+    if (_state.value.wakeStandby &&
+        speechWords(heard).joinToString(" ") in setOf("go to sleep", "freya go to sleep", "hey freya go to sleep")) {
+      log("Returning to voice wake standby")
+      shutdown(rearmWake = true)
       return
     }
     var question = heard

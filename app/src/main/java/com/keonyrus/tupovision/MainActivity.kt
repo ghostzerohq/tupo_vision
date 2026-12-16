@@ -410,6 +410,14 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         modifier = Modifier.fillMaxWidth(),
     )
     SettingSwitch(
+        title = "Voice wake standby (experimental)",
+        subtitle = "Enable with the glasses on while the app is visible. Say Hey Freya alone, wait for the conversation to connect, then ask your question. Say Go to sleep to return to standby. Stop or disable this switch to turn off wake listening. Uses on-device speech recognition, keeps Bluetooth call audio active, and may increase battery use. Requires offline speech support and standing camera permission." +
+            if (state.wakeStandby) "\nArmed" else "",
+        checked = state.wakeStandby,
+        enabled = state.wakeStandby || (!state.running && !state.liveMode && !state.standby),
+        onChange = { Engine.setWakeStandby(it) },
+    )
+    SettingSwitch(
         title = "Glasses microphone",
         subtitle = "Turn off if the glasses hear worse than the phone. The phone listens then.",
         checked = state.glassesMic,

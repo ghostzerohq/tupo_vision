@@ -20,7 +20,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Speech recognition for one utterance at a time. All calls and callbacks are on the main thread,
  * which is what SpeechRecognizer requires.
  */
-class Stt(private val context: Context, private val callbacks: Callbacks) {
+class Stt(private val context: Context, private val callbacks: Callbacks, private val onDevice: Boolean = false) {
   interface Callbacks {
     fun onSpeechStart()
 
@@ -35,12 +35,14 @@ class Stt(private val context: Context, private val callbacks: Callbacks) {
   // False once the current utterance has been delivered or cancelled, so late callbacks are dropped.
   private var active = false
 
-  fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(context)
+  fun isAvailable(): Boolean = if (onDevice) SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+      else SpeechRecognizer.isRecognitionAvailable(context)
 
   fun start(languageTag: String) {
     val current =
         recognizer
-            ?: SpeechRecognizer.createSpeechRecognizer(context).also {
+            ?: (if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            else SpeechRecognizer.createSpeechRecognizer(context)).also {
               it.setRecognitionListener(listener)
               recognizer = it
             }
@@ -48,6 +50,7 @@ class Stt(private val context: Context, private val callbacks: Callbacks) {
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
           putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
           putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+          if (onDevice) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
           putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
           putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
           putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
