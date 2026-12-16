@@ -28,6 +28,13 @@ object Responses {
   private const val RESPONSES_URL = "https://api.openai.com/v1/responses"
   private const val MODELS_URL = "https://api.openai.com/v1/models"
 
+  // Explicit spoken requests opt into search; normal conversation and memory summaries
+  // remain on the original request path.
+  private val searchRequest = Regex(
+      """^\s*(?:(?:hey\s+)?freya[\s,.!?]+)?(?:(?:please\s+|can you\s+|could you\s+|would you\s+))*\b(?:search\b|look\s+up\b|browse\s+(?:the\s+)?(?:web|internet)\b|do\s+(?:a\s+)?(?:web\s+|internet\s+)?search\b|google\b)""",
+      RegexOption.IGNORE_CASE,
+  )
+
   fun buildBody(
       model: String,
       instructions: String,
@@ -69,6 +76,14 @@ object Responses {
     if (reasoningEffort != null) {
       body.put("reasoning", JSONObject().put("effort", reasoningEffort))
     }
+    if (searchRequest.containsMatchIn(question)) {
+      body.put("tools", JSONArray().put(JSONObject().put("type", "web_search")))
+      body.put("tool_choice", "required")
+      body.put("instructions", instructions +
+          "\nFor this explicit internet search request, use live web search, then give a concise spoken answer. " +
+          "Identify the source names and relevant dates, distinguish verified facts from uncertainty, " +
+          "and never claim to have searched if the tool did not run.")
+    }
     return body
   }
 
@@ -99,6 +114,10 @@ object Responses {
           throw ApiException(status, errorMessage(status, text))
         }
 
+        // Do not speak a search response before the server confirms a completed search.
+        val requiresSearch = body.optJSONArray("tools") != null
+        val searchAnswer = StringBuilder()
+        var searchCompleted = false
         connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
           readLoop@ while (true) {
             val line = reader.readLine() ?: break
@@ -107,8 +126,26 @@ object Responses {
             if (data.isEmpty() || data == "[DONE]") continue
             val event = runCatching { JSONObject(data) }.getOrNull() ?: continue
             when (event.optString("type")) {
-              "response.output_text.delta" -> send(event.optString("delta"))
-              "response.completed" -> break@readLoop
+              "response.output_text.delta" -> {
+                val delta = event.optString("delta")
+                if (requiresSearch) searchAnswer.append(delta) else send(delta)
+              }
+              "response.web_search_call.completed" -> searchCompleted = true
+              "response.completed" -> {
+                if (requiresSearch) {
+                  val output = event.optJSONObject("response")?.optJSONArray("output")
+                  for (i in 0 until (output?.length() ?: 0)) {
+                    val item = output?.optJSONObject(i) ?: continue
+                    if (item.optString("type") == "web_search_call" &&
+                        item.optString("status") == "completed") searchCompleted = true
+                  }
+                  if (!searchCompleted || searchAnswer.isBlank()) {
+                    throw ApiException(0, "Live web search was not confirmed for this model or account.")
+                  }
+                  send(searchAnswer.toString())
+                }
+                break@readLoop
+              }
               "response.failed",
               "response.incomplete",
               "error" -> throw ApiException(0, eventErrorMessage(event))
