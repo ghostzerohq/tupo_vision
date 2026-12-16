@@ -57,6 +57,7 @@ internal object PhoneActions {
   }
 
   private val appWords = """(?:you\s*tube(?:\s+(?:music|morphe?))?|morphe?|spotify|netflix|twitch|(?:google\s+)?maps|(?:google\s+)?chrome|browser|web|gmail|(?:google\s+)?calendar|settings|yt music)"""
+  private val combined = Regex("""^(?:open|launch|start)\s+($appWords)\s*(?:,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+(?:then\s+)?|\s+then\s+)(search(?:\s+for)?|find|look\s+up|look\s+for|play|watch|listen\s+to|start|navigate\s+to|drive\s+to|give\s+me\s+directions\s+to)\s+(.+)$""", RegexOption.IGNORE_CASE)
   private val searchAppFirst = Regex("""^(?:search|find|look up|look for)\s+(?:on\s+)?($appWords)\s+(?:for\s+)?(.+)$""", RegexOption.IGNORE_CASE)
   private val searchAppLast = Regex("""^(?:search(?: for)?|find|look up|look for)\s+(.+?)\s+(?:on|in|using)\s+($appWords)$""", RegexOption.IGNORE_CASE)
   private val playAppLast = Regex("""^(?:play|watch|listen to|start)\s+(.+?)\s+(?:on|in|using)\s+($appWords)$""", RegexOption.IGNORE_CASE)
@@ -113,19 +114,30 @@ internal object PhoneActions {
           "spotify" -> add(Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(query))).setPackage(pkg))
           "google maps" -> add(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(query))).setPackage(pkg))
         }
-        if (app != "chrome" && app != "google maps") {
+        // Direct links carry the full query. Morphe's ACTION_SEARCH opened an empty
+        // search box in device testing, so do not use that action for YouTube.
+        if (uri != null) add(Intent(Intent.ACTION_VIEW, uri).setPackage(pkg))
+        if (app !in setOf("chrome", "google maps", "youtube", "youtube morphe", "youtube music")) {
           add(Intent(Intent.ACTION_SEARCH).setPackage(pkg).putExtra(SearchManager.QUERY, query))
         }
-        if (uri != null) add(Intent(Intent.ACTION_VIEW, uri).setPackage(pkg))
       }
     }.firstOrNull { it.resolveActivity(pm) != null }
-    val fallback = uri?.let { Intent(Intent.ACTION_VIEW, it) }
+    val fallback = uri?.let {
+      val browser = Intent(Intent.ACTION_VIEW, it).setPackage("com.android.chrome")
+      if (browser.resolveActivity(pm) != null) browser else Intent(Intent.ACTION_VIEW, it)
+    }
     val chosen = native ?: fallback
         ?: return "$app does not expose a compatible search action on this phone."
     return launch(context, chosen, fallback, "$app search",
         if (play) "Automatic playback is not available. Opening $app search results."
         else if (native == null) "Opening $app search in your browser."
         else "Opening $app search.")
+  }
+
+  private fun openTwitchChannel(context: Context, name: String): String {
+    val uri = Uri.parse("https://www.twitch.tv/" + name.lowercase(Locale.ROOT))
+    return launch(context, Intent(Intent.ACTION_VIEW, uri).setPackage("tv.twitch.android.app"),
+        Intent(Intent.ACTION_VIEW, uri), "Twitch channel")
   }
 
   private fun navigate(context: Context, destination: String): String {
@@ -142,10 +154,25 @@ internal object PhoneActions {
   /** Null means this is a regular conversation, not an explicit supported command. */
   fun handle(context: Context, speech: String): String? {
     val command = speech.trim().replaceFirst(prefix, "").trim().trimEnd('.', '!', '?').trim()
+    combined.matchEntire(command)?.let {
+      val app = normalizeApp(it.groupValues[1])
+      val verb = it.groupValues[2].lowercase(Locale.ROOT).replace(Regex("""\s+"""), " ")
+      val query = it.groupValues[3].trim()
+      return when (verb) {
+        "navigate to", "drive to", "give me directions to" ->
+          if (app == "google maps") navigate(context, query) else "Navigation is available in Google Maps."
+        "play", "watch", "listen to", "start" -> {
+          val twitchChannel = if (app == "twitch")
+            Regex("""^(?:the\s+)?channel\s+([a-z0-9_]{1,25})$""", RegexOption.IGNORE_CASE).matchEntire(query)
+            else null
+          if (twitchChannel != null) openTwitchChannel(context, twitchChannel.groupValues[1])
+          else search(context, app, query, play = true)
+        }
+        else -> search(context, app, query)
+      }
+    }
     channel.matchEntire(command)?.let {
-      val uri = Uri.parse("https://www.twitch.tv/" + it.groupValues[1].lowercase(Locale.ROOT))
-      return launch(context, Intent(Intent.ACTION_VIEW, uri).setPackage("tv.twitch.android.app"),
-          Intent(Intent.ACTION_VIEW, uri), "Twitch channel")
+      return openTwitchChannel(context, it.groupValues[1])
     }
     playAppLast.matchEntire(command)?.let {
       return search(context, normalizeApp(it.groupValues[2]), it.groupValues[1], play = true)

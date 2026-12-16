@@ -385,7 +385,9 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
   Section("Settings") {
     Text("Phone voice commands", style = MaterialTheme.typography.titleMedium)
     Text(
-        "Open Spotify. Search Spotify for Metallica. Play Enter Sandman on Spotify. " +
+        "Open Spotify and play Enter Sandman. Open YouTube and search for PS5 jailbreak. " +
+            "Open Google Maps and navigate to a destination. Search Spotify for Metallica. " +
+            "Play Enter Sandman on Spotify. " +
             "Search YouTube for a topic. Watch a title on YouTube. Search Netflix for a show. " +
             "Search Twitch for a game. Search Google Maps for coffee. Navigate to a destination. " +
             "Search Chrome for a topic. Search Gmail or Calendar if the installed app supports it. " +
