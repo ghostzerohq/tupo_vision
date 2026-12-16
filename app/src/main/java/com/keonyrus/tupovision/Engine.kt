@@ -466,8 +466,9 @@ object Engine {
   private fun memoryContext(question: String): String {
     val words = recallWords(question)
     val recentPending = pendingMemory.takeLast(SUMMARY_BATCH)
-    val candidates = (memoryArchive.toList() + pendingMemory.toList().dropLast(recentPending.size))
-        .distinct()
+    val candidates = if (_state.value.searchableMemory) {
+      (memoryArchive.toList() + pendingMemory.toList().dropLast(recentPending.size)).distinct()
+    } else emptyList()
     val related = if (words.isEmpty()) emptyList() else candidates.asReversed()
         .map { turn ->
           val questionHits = recallWords(turn.question).intersect(words).size
@@ -1253,7 +1254,7 @@ object Engine {
     }
   }
 
-  /** Listening must not start while the answer is still playing, or it would hear itself. */
+  /** Wait for playback to finish before resuming normal recognition. */
   private suspend fun awaitSpeechEnd() {
     val speech = tts ?: return
     delay(150)
