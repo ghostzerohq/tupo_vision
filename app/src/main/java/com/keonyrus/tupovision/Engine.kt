@@ -165,6 +165,9 @@ object Engine {
   private var wakeErrors = 0
   private var interruptListening = false
   private var interruptRetry: Job? = null
+  private var listenRetry: Job? = null
+  private var readyCuePending = false
+  private var postReplyEchoCheck = false
   private val spokenForEcho = StringBuilder()
   private val history = ArrayDeque<Turn>()
   private val pendingMemory = ArrayDeque<Turn>()
@@ -1048,6 +1051,10 @@ object Engine {
     val keepWake = rearmWake && _state.value.wakeStandby
     startupJob?.cancel()
     startupJob = null
+    listenRetry?.cancel()
+    listenRetry = null
+    readyCuePending = false
+    postReplyEchoCheck = false
     stopWakeListener()
     update { it.copy(wakeStandby = keepWake) }
     voiceActive = false
@@ -1113,6 +1120,14 @@ object Engine {
         log("Glasses microphone unavailable over Bluetooth, using the phone microphone")
       }
       if (!voiceActive) return@launch
+      if (routed) {
+        val inputReady = withTimeoutOrNull(1000L) {
+          while (voiceActive && AudioRouter.inputDevice(app) == null) delay(50)
+          AudioRouter.inputDevice(app) != null
+        } == true
+        if (!inputReady) log("Bluetooth input device not confirmed; starting recognition anyway")
+      }
+      if (!voiceActive) return@launch
 
       val speech = tts ?: Tts(app) { ok -> if (!ok) log("Text-to-speech failed to start") }.also { tts = it }
       withTimeoutOrNull(3000) { while (!speech.ready) delay(50) }
@@ -1126,13 +1141,20 @@ object Engine {
         shutdown()
         return@launch
       }
-      if (voiceActive) listen()
+      if (voiceActive) {
+        readyCuePending = true
+        listen()
+      }
     }
   }
 
   private fun pauseVoice(reason: String) {
     if (!voiceActive) return
     voiceActive = false
+    listenRetry?.cancel()
+    listenRetry = null
+    readyCuePending = false
+    postReplyEchoCheck = false
     stopInterruptMonitor()
     turnJob?.cancel()
     turnJob = null
@@ -1148,11 +1170,30 @@ object Engine {
     update { it.copy(phase = Phase.PAUSED, partial = "") }
   }
 
+  private fun announceListening() {
+    if (!voiceActive || interruptListening) return
+    val recognizer = stt ?: return
+    if (!recognizer.isReady) return
+    update { it.copy(phase = Phase.LISTENING) }
+    if (readyCuePending && !recognizer.hasSpeechStarted) {
+      readyCuePending = false
+      listeningCue(AudioRouter.isRouted)
+      log("Microphone ready")
+    }
+  }
+
   private fun listen() {
     if (!voiceActive) return
-    update { it.copy(phase = Phase.LISTENING, partial = "") }
+    listenRetry?.cancel()
+    listenRetry = null
+    val recognizer = stt ?: return
+    if (recognizer.isActive) {
+      announceListening()
+      return
+    }
+    update { it.copy(phase = Phase.CONNECTING, partial = "") }
     try {
-      stt?.start(speechLanguage())
+      recognizer.start(speechLanguage())
     } catch (e: Exception) {
       log("Speech recognition did not start: ${e.message}")
       listenAfter(1000)
@@ -1163,9 +1204,11 @@ object Engine {
       _state.value.language.ifBlank { Locale.getDefault().toLanguageTag() }
 
   private fun listenAfter(delayMs: Long) {
-    scope.launch {
+    listenRetry?.cancel()
+    listenRetry = scope.launch {
       delay(delayMs)
-      if (voiceActive && turnJob?.isActive != true) listen()
+      listenRetry = null
+      if (voiceActive && !interruptListening && turnJob?.isActive != true) listen()
     }
   }
 
@@ -1214,6 +1257,7 @@ object Engine {
     interruptRetry = null
     if (interruptListening) stt?.cancel()
     interruptListening = false
+    postReplyEchoCheck = false
     spokenForEcho.setLength(0)
   }
 
@@ -1221,6 +1265,8 @@ object Engine {
     interruptRetry?.cancel()
     interruptRetry = null
     interruptListening = false
+    postReplyEchoCheck = false
+    readyCuePending = false
     turnJob?.cancel()
     turnJob = null
     tts?.stop()
@@ -1229,9 +1275,31 @@ object Engine {
     update { it.copy(phase = Phase.LISTENING) }
   }
 
+  // Preserve a live interruption recognizer after playback. Restarting here can clip
+  // the first word of the user's follow-up while the recognizer reacquires the mic.
+  private fun finishReplyListening() {
+    if (!voiceActive) return
+    readyCuePending = true
+    if (interruptListening) {
+      interruptRetry?.cancel()
+      interruptRetry = null
+      interruptListening = false
+      postReplyEchoCheck = stt?.isActive == true && stt?.hasSpeechStarted == true
+      if (!postReplyEchoCheck) spokenForEcho.setLength(0)
+    }
+    listen()
+  }
+
   private val sttCallbacks =
       object : Stt.Callbacks {
-        override fun onSpeechStart() {}
+        override fun onReady() {
+          announceListening()
+        }
+
+        override fun onSpeechStart() {
+          if (!voiceActive || interruptListening) return
+          update { it.copy(phase = Phase.LISTENING) }
+        }
 
         override fun onPartial(text: String) {
           if (!voiceActive) return
@@ -1251,6 +1319,17 @@ object Engine {
             }
             interruptReply()
           }
+          if (postReplyEchoCheck) {
+            postReplyEchoCheck = false
+            val heard = speechWords(text).joinToString(" ")
+            val spoken = speechWords(spokenForEcho.toString()).joinToString(" ")
+            spokenForEcho.setLength(0)
+            if (heard.isNotBlank() && (" $spoken ").contains(" $heard ")) {
+              listenAfter(100)
+              return
+            }
+          }
+          readyCuePending = false
           errorStreak = 0
           onUtterance(text)
         }
@@ -1261,6 +1340,8 @@ object Engine {
             retryInterruptMonitor(if (code == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 800 else 300)
             return
           }
+          postReplyEchoCheck = false
+          spokenForEcho.setLength(0)
           when (code) {
             // Nobody spoke: just listen again.
             SpeechRecognizer.ERROR_NO_MATCH,
@@ -1404,10 +1485,7 @@ object Engine {
       tts?.speak(spokenError(limit))
       awaitSpeechEnd()
     }
-    val wasMonitoring = interruptListening
-    stopInterruptMonitor()
-    if (wasMonitoring) delay(250)
-    listen()
+    finishReplyListening()
   }
 
   /** Spoken in the recognition language; the text-to-speech voice cannot read another one. */
