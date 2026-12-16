@@ -90,6 +90,7 @@ data class UiState(
     val liveMode: Boolean = false,
     val geminiKeySet: Boolean = false,
     val bargeIn: Boolean = true,
+    val persistentMemory: Boolean = false,
     /** A gesture on the glasses starts and stops the conversation. Not kept across restarts. */
     val standby: Boolean = false,
     val standbyAudio: String = "",
@@ -109,6 +110,8 @@ object Engine {
   private const val PREFS = "settings"
   private const val META_AI_PACKAGE = "com.facebook.stella"
   private const val MAX_HISTORY = 6
+  private const val MEMORY_KEY = "conversation_history"
+  private const val MEMORY_TEXT_LIMIT = 4000
   private const val MAX_LOG = 200
   private const val PHOTO_TIMEOUT_MS = 3000L
   private const val STREAM_WAIT_MS = 10_000L
@@ -170,10 +173,13 @@ object Engine {
           geminiKeySet = SecureStore.get(app, GEMINI_KEY) != null,
           liveMode = prefs.getBoolean("live_mode", false),
           bargeIn = prefs.getBoolean("barge_in", true),
+          persistentMemory = prefs.getBoolean("persistent_memory", false),
           triggerPackage =
               prefs.getString("trigger_package", null) ?: MediaWatch.DEFAULT_TRIGGER,
       )
     }
+    if (_state.value.signedIn && _state.value.persistentMemory) restoreMemory()
+    else SecureStore.put(app, MEMORY_KEY, null)
     refreshEnvironment()
     if (_state.value.signedIn) refreshModels()
   }
@@ -282,6 +288,7 @@ object Engine {
   fun signOut() {
     if (_state.value.running) stop()
     ChatGptAuth.signOut(app)
+    clearMemory()
     update { it.copy(signedIn = false) }
     log("Signed out of ChatGPT. You can also revoke the app in ChatGPT settings.")
   }
@@ -368,6 +375,45 @@ object Engine {
   fun setBargeIn(value: Boolean) {
     update { it.copy(bargeIn = value) }
     prefs().edit().putBoolean("barge_in", value).apply()
+  }
+
+  fun setPersistentMemory(value: Boolean) {
+    if (_state.value.running) return
+    update { it.copy(persistentMemory = value) }
+    prefs().edit().putBoolean("persistent_memory", value).apply()
+    if (!value) clearMemory()
+  }
+
+  fun clearMemory() {
+    history.clear()
+    SecureStore.put(app, MEMORY_KEY, null)
+  }
+
+  private fun restoreMemory() {
+    history.clear()
+    val raw = SecureStore.get(app, MEMORY_KEY) ?: return
+    runCatching {
+      val turns = org.json.JSONArray(raw)
+      for (i in (turns.length() - MAX_HISTORY).coerceAtLeast(0) until turns.length()) {
+        val turn = turns.getJSONObject(i)
+        history.addLast(Turn(turn.getString("question"), turn.getString("answer")))
+      }
+    }.onFailure {
+      clearMemory()
+      log("Saved conversation memory could not be read")
+    }
+  }
+
+  private fun saveMemory() {
+    if (!_state.value.persistentMemory || !_state.value.signedIn) return
+    val turns = org.json.JSONArray()
+    for (turn in history) {
+      turns.put(org.json.JSONObject()
+          .put("question", turn.question.take(MEMORY_TEXT_LIMIT))
+          .put("answer", turn.answer.take(MEMORY_TEXT_LIMIT)))
+    }
+    runCatching { SecureStore.put(app, MEMORY_KEY, turns.toString()) }
+        .onFailure { log("Conversation memory could not be saved") }
   }
 
   /** The key stays on this phone, encrypted; it is only ever sent to Google. */
@@ -647,7 +693,7 @@ object Engine {
     session = null
     sessionStarted = false
     streaming = false
-    history.clear()
+    if (!_state.value.persistentMemory) history.clear()
     Frames.reset()
     // In standby the service stays up, waiting for the next gesture.
     if (serviceStarted && !_state.value.standby) {
@@ -873,6 +919,7 @@ object Engine {
       if (text.isNotEmpty()) {
         history.addLast(Turn(question, text))
         while (history.size > MAX_HISTORY) history.removeFirst()
+        saveMemory()
       }
       awaitSpeechEnd()
     } catch (e: CancellationException) {
@@ -880,6 +927,7 @@ object Engine {
     } catch (e: AuthException) {
       fail(e.message ?: "Sign in to ChatGPT")
       update { it.copy(signedIn = ChatGptAuth.isSignedIn(app)) }
+      if (!_state.value.signedIn) clearMemory()
       shutdown()
       return
     } catch (e: Exception) {

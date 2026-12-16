@@ -426,6 +426,16 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         onChange = { Engine.setBargeIn(it) },
     )
     SettingSwitch(
+        title = "Remember conversations",
+        subtitle = "ChatGPT mode only. Save the last six completed text exchanges encrypted on this phone and include them in future requests. No audio or photos are saved by this feature.",
+        checked = state.persistentMemory,
+        enabled = !state.running,
+        onChange = { Engine.setPersistentMemory(it) },
+    )
+    OutlinedButton(onClick = { Engine.clearMemory() }, enabled = !state.running) {
+      Text("Clear conversation memory")
+    }
+    SettingSwitch(
         title = "Photo instead of video frame",
         subtitle = "ChatGPT mode only. Sharper for small text, but slower.",
         checked = state.photoMode,
