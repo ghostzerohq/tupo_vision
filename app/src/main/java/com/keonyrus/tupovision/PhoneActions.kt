@@ -18,8 +18,9 @@ internal object PhoneActions {
   private const val NOTICE = 7312
   var activityVisible = false
 
+  private val youtubePackages = listOf("app.morphe.android.youtube", "com.google.android.youtube")
+
   private val apps = mapOf(
-      "youtube" to "com.google.android.youtube",
       "youtube music" to "com.google.android.apps.youtube.music",
       "spotify" to "com.spotify.music",
       "google maps" to "com.google.android.apps.maps",
@@ -47,16 +48,30 @@ internal object PhoneActions {
       if (query.isBlank()) return "What should I search for on YouTube?"
       val uri = Uri.parse("https://www.youtube.com/results").buildUpon()
           .appendQueryParameter("search_query", query).build()
-      val intent = Intent(Intent.ACTION_VIEW, uri).setPackage("com.google.android.youtube")
+      val pm = context.packageManager
+      val candidates = youtubePackages.flatMap { pkg ->
+        listOf(
+            Intent(Intent.ACTION_SEARCH).setPackage(pkg).putExtra(android.app.SearchManager.QUERY, query),
+            Intent(Intent.ACTION_VIEW, uri).setPackage(pkg),
+        )
+      }
       val fallback = Intent(Intent.ACTION_VIEW, uri)
+      val intent = candidates.firstOrNull { it.resolveActivity(pm) != null } ?: fallback
       return launch(context, intent, fallback, "YouTube search")
     }
     val target = openApp.matchEntire(command)?.groupValues?.get(1)?.trim()
         ?.lowercase(Locale.ROOT)?.replace(Regex("""\s+"""), " ") ?: return null
     val normalized = when (target) {
       "you tube" -> "youtube"
+      "youtube morphe", "morphe youtube", "morphe" -> "youtube morphe"
       "you tube music" -> "youtube music"
       else -> target
+    }
+    if (normalized == "youtube" || normalized == "youtube morphe") {
+      val packages = if (normalized == "youtube morphe") listOf(youtubePackages.first()) else youtubePackages
+      val intent = packages.firstNotNullOfOrNull { context.packageManager.getLaunchIntentForPackage(it) }
+      val fallback = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/"))
+      return launch(context, intent ?: fallback, fallback, target)
     }
     val pkg = apps[normalized] ?: return null
     val intent = context.packageManager.getLaunchIntentForPackage(pkg)

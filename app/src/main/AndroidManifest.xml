@@ -19,6 +19,7 @@
         <!-- Meta AI, the companion app of the glasses -->
         <package android:name="com.facebook.stella" />
         <package android:name="com.google.android.youtube" />
+        <package android:name="app.morphe.android.youtube" />
         <package android:name="com.google.android.apps.youtube.music" />
         <package android:name="com.spotify.music" />
         <package android:name="com.google.android.apps.maps" />
