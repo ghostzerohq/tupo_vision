@@ -417,7 +417,7 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         onChange = { Engine.setGlassesMic(it) },
     )
     SettingSwitch(
-        title = "Interrupt by voice",
+        title = "Interrupt by voice (Gemini Live)",
         subtitle =
             "Live voice only. Turn off if the model cuts itself off: " +
                 "it then stops listening while it speaks.",
@@ -426,17 +426,34 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         onChange = { Engine.setBargeIn(it) },
     )
     SettingSwitch(
+        title = "Interrupt ChatGPT by voice (experimental)",
+        subtitle = "Listen during answers and stop when new speech is detected. Try 'wait a second'. " +
+            "May mishear speaker echo or noise; turn off if it interrupts itself. Uses speech recognition during playback.",
+        checked = state.chatBargeIn,
+        enabled = !state.running && !state.liveMode,
+        onChange = { Engine.setChatBargeIn(it) },
+    )
+    SettingSwitch(
         title = "Remember conversations",
         subtitle = "ChatGPT mode only. Keep 12 recent text exchanges and summarize older exchanges using ChatGPT. Saved memory is encrypted on this phone and included in future requests. Summaries use plan requests and may omit details. No audio or photos are saved by this feature.",
         checked = state.persistentMemory,
         enabled = !state.running,
         onChange = { Engine.setPersistentMemory(it) },
     )
+    SettingSwitch(
+        title = "Search older conversations",
+        subtitle = "Opt in to retaining up to 40 older text exchanges (up to 1,000 characters each " +
+            "per question and answer), encrypted on this phone. Related excerpts may be included " +
+            "in ChatGPT requests. Turning off deletes the extra archive. Starts collecting future exchanges.",
+        checked = state.searchableMemory,
+        enabled = !state.running && state.persistentMemory && !state.liveMode,
+        onChange = { Engine.setSearchableMemory(it) },
+    )
     ImportedMemorySettings(state)
     OutlinedButton(onClick = { Engine.clearMemory() }, enabled = !state.running) {
       Text("Clear all saved memory")
     }
-    Text("Clears recent exchanges, conversation summaries and the imported profile.",
+    Text("Clears recent exchanges, searchable archive, conversation summaries and the imported profile.",
         style = MaterialTheme.typography.bodySmall)
     SettingSwitch(
         title = "Photo instead of video frame",
@@ -460,7 +477,7 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         value = state.wakeWord,
         onValueChange = { Engine.setWakeWord(it) },
         label = { Text("Wake word (optional)") },
-        supportingText = { Text("ChatGPT mode only: answer only phrases that contain this word.") },
+        supportingText = { Text("ChatGPT mode only: say this name once to activate each conversation. Leave blank to listen immediately.") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
