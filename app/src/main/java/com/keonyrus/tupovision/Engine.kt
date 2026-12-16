@@ -1381,6 +1381,17 @@ object Engine {
       shutdown(rearmWake = rearm)
       return
     }
+    val localAnswer = PhoneActions.handle(app, heard)
+    if (localAnswer != null) {
+      turnJob = scope.launch {
+        stopInterruptMonitor()
+        update { it.copy(phase = Phase.SPEAKING, question = heard, answer = localAnswer, partial = "", latencyMs = null, error = null) }
+        tts?.speak(localAnswer)
+        awaitSpeechEnd()
+        finishReplyListening()
+      }
+      return
+    }
     turnJob = scope.launch { runTurn(heard) }
   }
 

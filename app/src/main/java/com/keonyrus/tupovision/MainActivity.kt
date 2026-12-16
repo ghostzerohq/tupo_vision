@@ -116,7 +116,13 @@ class MainActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
+    PhoneActions.activityVisible = true
     Engine.refreshEnvironment()
+  }
+
+  override fun onPause() {
+    PhoneActions.activityVisible = false
+    super.onPause()
   }
 
   private fun requestAndroidPermissions() {

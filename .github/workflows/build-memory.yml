@@ -2,7 +2,7 @@ name: Build Memory APK
 
 on:
   push:
-    branches: [memory-enhanced, memory-voice-experimental]
+    branches: [memory-enhanced, memory-voice-experimental, memory-phone-actions-experimental]
   workflow_dispatch:
 
 permissions:
