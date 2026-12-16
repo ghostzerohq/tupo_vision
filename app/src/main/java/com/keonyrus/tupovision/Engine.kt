@@ -97,6 +97,7 @@ data class UiState(
     /** A gesture on the glasses starts and stops the conversation. Not kept across restarts. */
     val standby: Boolean = false,
     val wakeStandby: Boolean = false,
+    val wakeStandbyPreferred: Boolean = false,
     val standbyAudio: String = "",
     /** Whether the user has granted the access needed to watch other apps' media sessions. */
     val mediaAccess: Boolean = false,
@@ -163,6 +164,8 @@ object Engine {
   private var wakeStt: Stt? = null
   private var wakeJob: Job? = null
   private var wakeErrors = 0
+  private var wakeRestorePending = false
+  private var activityVisible = false
   private var interruptListening = false
   private var interruptRetry: Job? = null
   private var listenRetry: Job? = null
@@ -202,6 +205,7 @@ object Engine {
           chatBargeIn = prefs.getBoolean("chat_barge_in", false),
           searchableMemory = prefs.getBoolean("searchable_memory", false),
           persistentMemory = prefs.getBoolean("persistent_memory", false),
+          wakeStandbyPreferred = prefs.getBoolean("wake_standby_preferred", false),
           triggerPackage =
               prefs.getString("trigger_package", null) ?: MediaWatch.DEFAULT_TRIGGER,
       )
@@ -235,6 +239,37 @@ object Engine {
       )
     }
     if (granted) ensureWearables()
+    restoreWakeStandbyIfReady()
+  }
+
+  fun onActivityResumed() {
+    activityVisible = true
+    wakeRestorePending = true
+    refreshEnvironment()
+  }
+
+  fun onActivityPaused() {
+    activityVisible = false
+    wakeRestorePending = false
+  }
+
+  /** Only restore a user-approved preference while an activity is visible. */
+  private fun restoreWakeStandbyIfReady() {
+    if (!activityVisible || !wakeRestorePending) return
+    val s = _state.value
+    if (!s.wakeStandbyPreferred || s.wakeStandby) {
+      wakeRestorePending = false
+      return
+    }
+    if (s.running || s.liveMode || !s.signedIn || !s.permissionsGranted ||
+        !s.registered || !s.glassesMic || s.standby || !s.hasActiveDevice) return
+    wakeRestorePending = false
+    setWakeStandby(true)
+  }
+
+  private fun rememberWakeStandby(value: Boolean) {
+    prefs().edit().putBoolean("wake_standby_preferred", value).apply()
+    update { it.copy(wakeStandbyPreferred = value) }
   }
 
   /** The SDK may only be touched after Bluetooth permission is granted. */
@@ -252,6 +287,7 @@ object Engine {
               registered = value == RegistrationState.REGISTERED,
           )
         }
+        restoreWakeStandbyIfReady()
       }
     }
     scope.launch {
@@ -260,6 +296,7 @@ object Engine {
     scope.launch {
       selector.activeDeviceFlow().collect { device ->
         update { it.copy(hasActiveDevice = device != null) }
+        restoreWakeStandbyIfReady()
       }
     }
   }
@@ -695,12 +732,17 @@ object Engine {
       fail("Could not start standby: ${e.message}")
       return
     }
+    rememberWakeStandby(false)
     update { it.copy(standby = true, standbyAudio = glasses) }
     log("Standby on, watching ${_state.value.triggerPackage.trim()} while music goes to $glasses")
   }
 
-  /** Arm from the visible screen only; never restart after a process kill. */
-  fun setWakeStandby(value: Boolean) {
+  /** Arm from the visible screen only; never restart from the background after a process kill. */
+  fun setWakeStandby(value: Boolean, remember: Boolean = true) {
+    if (!value && remember) {
+      wakeRestorePending = false
+      rememberWakeStandby(false)
+    }
     if (value == _state.value.wakeStandby) return
     if (!value) {
       update { it.copy(wakeStandby = false) }
@@ -716,6 +758,10 @@ object Engine {
       return
     }
     val settings = _state.value
+    if (!activityVisible) {
+      fail("Open the app to enable voice wake standby")
+      return
+    }
     if (settings.running || settings.liveMode || !settings.signedIn ||
         !settings.permissionsGranted || !settings.registered || !settings.glassesMic ||
         settings.standby) {
@@ -734,6 +780,8 @@ object Engine {
       return
     }
     wakeErrors = 0
+    wakeRestorePending = false
+    if (remember) rememberWakeStandby(true)
     update { it.copy(wakeStandby = true, error = null) }
     beginWakeListening()
   }
@@ -746,7 +794,8 @@ object Engine {
   }
 
   private fun wakeStandbyFailed(reason: String) {
-    setWakeStandby(false)
+    // A transient microphone or glasses error must not erase the user preference.
+    setWakeStandby(false, remember = false)
     fail(reason)
   }
 
@@ -937,6 +986,7 @@ object Engine {
   fun stop() {
     if (!_state.value.running) return
     log("Stopped")
+    setWakeStandby(false)
     shutdown()
   }
 

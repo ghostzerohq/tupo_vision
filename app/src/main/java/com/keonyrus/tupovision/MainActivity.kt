@@ -117,11 +117,12 @@ class MainActivity : ComponentActivity() {
   override fun onResume() {
     super.onResume()
     PhoneActions.activityVisible = true
-    Engine.refreshEnvironment()
+    Engine.onActivityResumed()
   }
 
   override fun onPause() {
     PhoneActions.activityVisible = false
+    Engine.onActivityPaused()
     super.onPause()
   }
 
@@ -417,10 +418,14 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
     )
     SettingSwitch(
         title = "Voice wake standby (experimental)",
-        subtitle = "Enable with the glasses on while the app is visible. Say Hey Freya alone, wait for the conversation to connect, then ask your question. Say Go to sleep or End call to end the conversation and return to standby. Stop or disable this switch to turn off wake listening. Uses on-device speech recognition, keeps Bluetooth call audio active, and may increase battery use. Requires offline speech support and standing camera permission." +
-            if (state.wakeStandby) "\nArmed" else "",
-        checked = state.wakeStandby,
-        enabled = state.wakeStandby || (!state.running && !state.liveMode && !state.standby),
+        subtitle = "Enable with the glasses on. Your choice is saved and automatically restored when you reopen the app with the glasses connected. Say Hey Freya alone, wait for the conversation to connect, then ask your question. Say Go to sleep or End call to return to standby. Stop or turn this switch off to disable auto-restore. Wake detection uses on-device speech recognition, not ChatGPT; Bluetooth audio remains active and may increase battery use." +
+            when {
+              state.wakeStandby -> "\nArmed"
+              state.wakeStandbyPreferred -> "\nSaved — not listening; reopen with glasses connected or toggle off and on to retry."
+              else -> ""
+            },
+        checked = state.wakeStandbyPreferred,
+        enabled = state.wakeStandbyPreferred || (!state.running && !state.liveMode && !state.standby),
         onChange = { Engine.setWakeStandby(it) },
     )
     SettingSwitch(
