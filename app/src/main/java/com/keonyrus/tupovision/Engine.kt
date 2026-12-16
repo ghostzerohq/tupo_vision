@@ -101,6 +101,7 @@ data class UiState(
     val standbyAudio: String = "",
     /** Whether the user has granted the access needed to watch other apps' media sessions. */
     val mediaAccess: Boolean = false,
+    val mediaActionStatus: String = "",
     val triggerPackage: String = MediaWatch.DEFAULT_TRIGGER,
     val log: List<String> = emptyList(),
 )
@@ -887,6 +888,11 @@ object Engine {
     update { it.copy(error = null) }
   }
 
+  fun reportMediaAction(message: String) {
+    log(message)
+    update { it.copy(mediaActionStatus = message) }
+  }
+
   fun logText(): String = synchronized(logLines) { logLines.joinToString("\n") }
 
   // ---- conversation: glasses side ----
@@ -1098,6 +1104,7 @@ object Engine {
   }
 
   private fun shutdown(rearmWake: Boolean = false) {
+    MediaActionService.cancelPending()
     val keepWake = rearmWake && _state.value.wakeStandby
     startupJob?.cancel()
     startupJob = null
@@ -1199,6 +1206,7 @@ object Engine {
   }
 
   private fun pauseVoice(reason: String) {
+    MediaActionService.cancelPending()
     if (!voiceActive) return
     voiceActive = false
     listenRetry?.cancel()

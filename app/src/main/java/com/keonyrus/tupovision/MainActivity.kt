@@ -394,6 +394,17 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
             "Playback and some searches depend on the target app; a search or browser may open instead.",
         style = MaterialTheme.typography.bodySmall,
     )
+    Text("Media automation (experimental, optional)", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Enable Tupo Vision Media Control separately in Accessibility to let explicit Spotify and " +
+            "YouTube commands inspect visible search controls, enter a query, and try to select a matching " +
+            "result while the phone is awake and unlocked. Screen content stays on-device; no gestures, " +
+            "password fields, or other apps. Turn the service off at any time. Optional notification access " +
+            "enables media-session verification and pause, resume, next and previous commands. " +
+            "Say Volume up or Volume down for music volume.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    if (state.mediaActionStatus.isNotBlank()) Text("Media status: " + state.mediaActionStatus)
     Text("Hands-free app launching (optional)", style = MaterialTheme.typography.titleMedium)
     Text(
         "Enable the Tupo Vision Hands-free Launch accessibility service to try opening supported apps " +

@@ -40,7 +40,7 @@ internal object PhoneActions {
       RegexOption.IGNORE_CASE,
   )
   private val openApp = Regex("""^(?:open|launch|start)\s+(.+)$""", RegexOption.IGNORE_CASE)
-  private val prefix = Regex("""^(?:hey\s+freya|hey\s+freyja|freya|freyja)[,\s:]+""", RegexOption.IGNORE_CASE)
+  private val prefix = Regex("""^(?:(?:hey|any|hi|okay|ok)\s+(?:freya|freyja|freia|fraya|frejah?|freyah)|freya|freyja|freia|fraya)[,\s:]+""", RegexOption.IGNORE_CASE)
 
 
   private fun normalizeApp(value: String): String = when (
@@ -78,6 +78,10 @@ internal object PhoneActions {
     if (query.isBlank()) return "What should I search for?"
     val packages = packagesFor(app)
     val pm = context.packageManager
+    val uiPackage = packages.firstOrNull { it in MediaActionService.allowed && pm.getLaunchIntentForPackage(it) != null }
+    if (uiPackage != null && MediaActionService.request(uiPackage, query, play)) {
+      return if (play) "I'll search and try to start matching playback." else "I'll enter the search for you."
+    }
     if (play && app !in setOf("spotify", "youtube music", "youtube", "youtube morphe", "netflix", "twitch")) {
       return "Playback is not available for $app. Try a search instead."
     }
@@ -154,6 +158,8 @@ internal object PhoneActions {
   /** Null means this is a regular conversation, not an explicit supported command. */
   fun handle(context: Context, speech: String): String? {
     val command = speech.trim().replaceFirst(prefix, "").trim().trimEnd('.', '!', '?').trim()
+    MediaActionService.cancelPending()
+    MediaCommands.handle(context, command)?.let { return it }
     combined.matchEntire(command)?.let {
       val app = normalizeApp(it.groupValues[1])
       val verb = it.groupValues[2].lowercase(Locale.ROOT).replace(Regex("""\s+"""), " ")

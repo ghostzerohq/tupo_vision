@@ -108,6 +108,19 @@
         </service>
 
         <service
+            android:name=".MediaActionService"
+            android:exported="true"
+            android:label="@string/media_action_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/media_action" />
+        </service>
+
+        <service
             android:name=".KeepAliveService"
             android:enabled="true"
             android:exported="false"

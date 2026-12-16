@@ -3,4 +3,6 @@
     <string name="app_name">Tupo Vision Memory</string>
     <string name="hands_free_launch_label">Tupo Vision Hands-free Launch</string>
     <string name="hands_free_launch_description">Optional: opens supported apps on explicit voice request while your phone is awake and unlocked. Does not read screen content, perform gestures, or unlock the phone. Disable this service at any time.</string>
+    <string name="media_action_label">Tupo Vision Media Control</string>
+    <string name="media_action_description">Optional experimental media automation. On explicit voice commands only, reads visible search controls and attempts matching result selection in Spotify and YouTube while unlocked. No screen data is sent or saved. No gestures or password fields. Disable at any time.</string>
 </resources>
