@@ -90,6 +90,8 @@ data class UiState(
     val liveMode: Boolean = false,
     val geminiKeySet: Boolean = false,
     val bargeIn: Boolean = true,
+    val chatBargeIn: Boolean = false,
+    val searchableMemory: Boolean = false,
     val persistentMemory: Boolean = false,
     val importedMemoryChars: Int = 0,
     /** A gesture on the glasses starts and stops the conversation. Not kept across restarts. */
@@ -112,6 +114,8 @@ object Engine {
   private const val META_AI_PACKAGE = "com.facebook.stella"
   private const val MAX_HISTORY = 6
   private const val MEMORY_RECENT = 12
+  private const val ARCHIVE_LIMIT = 40
+  private const val ARCHIVE_TEXT_LIMIT = 1000
   private const val MEMORY_PENDING_LIMIT = 24
   private const val SUMMARY_LIMIT = 8000
   private const val SUMMARY_BATCH = 4
@@ -154,8 +158,13 @@ object Engine {
   private var voiceActive = false
   private var turnJob: Job? = null
   private var errorStreak = 0
+  private var wakeActivated = false
+  private var interruptListening = false
+  private var interruptRetry: Job? = null
+  private val spokenForEcho = StringBuilder()
   private val history = ArrayDeque<Turn>()
   private val pendingMemory = ArrayDeque<Turn>()
+  private val memoryArchive = ArrayDeque<Turn>()
   private var memorySummary = ""
   private var importedMemory = ""
   private var memoryJob: Job? = null
@@ -184,6 +193,8 @@ object Engine {
           geminiKeySet = SecureStore.get(app, GEMINI_KEY) != null,
           liveMode = prefs.getBoolean("live_mode", false),
           bargeIn = prefs.getBoolean("barge_in", true),
+          chatBargeIn = prefs.getBoolean("chat_barge_in", false),
+          searchableMemory = prefs.getBoolean("searchable_memory", false),
           persistentMemory = prefs.getBoolean("persistent_memory", false),
           triggerPackage =
               prefs.getString("trigger_package", null) ?: MediaWatch.DEFAULT_TRIGGER,
@@ -376,6 +387,7 @@ object Engine {
   }
 
   fun setWakeWord(value: String) {
+    if (value != _state.value.wakeWord) wakeActivated = false
     update { it.copy(wakeWord = value) }
     prefs().edit().putString("wake_word", value).apply()
   }
@@ -395,11 +407,29 @@ object Engine {
     prefs().edit().putBoolean("barge_in", value).apply()
   }
 
+  fun setChatBargeIn(value: Boolean) {
+    if (_state.value.running) return
+    update { it.copy(chatBargeIn = value) }
+    prefs().edit().putBoolean("chat_barge_in", value).apply()
+  }
+
+  fun setSearchableMemory(value: Boolean) {
+    if (_state.value.running || !_state.value.persistentMemory) return
+    update { it.copy(searchableMemory = value) }
+    prefs().edit().putBoolean("searchable_memory", value).apply()
+    if (!value) memoryArchive.clear()
+    saveMemory()
+  }
+
   fun setPersistentMemory(value: Boolean) {
     if (_state.value.running) return
     update { it.copy(persistentMemory = value) }
     prefs().edit().putBoolean("persistent_memory", value).apply()
-    if (!value) clearMemory()
+    if (!value) {
+      update { it.copy(searchableMemory = false) }
+      prefs().edit().putBoolean("searchable_memory", false).apply()
+      clearMemory()
+    }
   }
 
   /** A user-reviewed profile, separate from the rolling conversation summary. */
@@ -426,11 +456,33 @@ object Engine {
     update { it.copy(importedMemoryChars = 0) }
   }
 
-  private fun memoryContext(): String {
-    if (importedMemory.isBlank() && memorySummary.isBlank()) return ""
+  private fun recallWords(text: String): Set<String> =
+      Regex("[\\p{L}\\p{N}]+").findAll(text.lowercase(Locale.ROOT))
+          .map { it.value }
+          .filter { it.length >= 4 && it !in setOf("what", "when", "where", "which", "about",
+              "tell", "remember", "that", "this", "with", "have", "from", "were", "your", "please") }
+          .toSet()
+
+  private fun memoryContext(question: String): String {
+    val words = recallWords(question)
+    val recentPending = pendingMemory.takeLast(SUMMARY_BATCH)
+    val candidates = (memoryArchive.toList() + pendingMemory.toList().dropLast(recentPending.size))
+        .distinct()
+    val related = if (words.isEmpty()) emptyList() else candidates.asReversed()
+        .map { turn ->
+          val questionHits = recallWords(turn.question).intersect(words).size
+          val answerHits = recallWords(turn.answer).intersect(words).size
+          turn to (questionHits * 3 + answerHits)
+        }
+        .filter { it.second > 0 }
+        .sortedByDescending { it.second }
+        .take(4)
+        .map { (turn, _) -> Turn(turn.question.take(ARCHIVE_TEXT_LIMIT), turn.answer.take(ARCHIVE_TEXT_LIMIT)) }
+    if (importedMemory.isBlank() && memorySummary.isBlank() && related.isEmpty()) return ""
     return org.json.JSONObject()
         .put("user_imported_profile", importedMemory)
         .put("rolling_conversation_summary", memorySummary)
+        .put("related_older_exchanges", encodeTurns(related))
         .toString()
   }
 
@@ -439,6 +491,7 @@ object Engine {
     memoryJob = null
     history.clear()
     pendingMemory.clear()
+    memoryArchive.clear()
     memorySummary = ""
     SecureStore.put(app, MEMORY_KEY, null)
     clearImportedMemory()
@@ -447,6 +500,7 @@ object Engine {
   private fun restoreMemory() {
     history.clear()
     pendingMemory.clear()
+    memoryArchive.clear()
     memorySummary = ""
     val raw = SecureStore.get(app, MEMORY_KEY) ?: return
     runCatching {
@@ -457,9 +511,13 @@ object Engine {
       val turns = if (oldFormat) org.json.JSONArray(raw) else record!!.getJSONArray("recent")
       readTurns(turns, history, MEMORY_RECENT)
       record?.optJSONArray("pending")?.let { readTurns(it, pendingMemory, MEMORY_PENDING_LIMIT) }
+      if (_state.value.searchableMemory) {
+        record?.optJSONArray("archive")?.let { readTurns(it, memoryArchive, ARCHIVE_LIMIT) }
+      }
     }.onFailure {
       history.clear()
       pendingMemory.clear()
+      memoryArchive.clear()
       memorySummary = ""
       log("Saved conversation memory could not be read")
     }
@@ -489,6 +547,7 @@ object Engine {
         .put("summary", memorySummary)
         .put("recent", encodeTurns(history))
         .put("pending", encodeTurns(pendingMemory))
+        .put("archive", encodeTurns(memoryArchive))
     runCatching { SecureStore.put(app, MEMORY_KEY, record.toString()) }
         .onFailure { log("Conversation memory could not be saved") }
   }
@@ -499,7 +558,14 @@ object Engine {
     val limit = if (persistent) MEMORY_RECENT else MAX_HISTORY
     while (history.size > limit) {
       val oldest = history.removeFirst()
-      if (persistent) pendingMemory.addLast(oldest)
+      if (persistent) {
+        pendingMemory.addLast(oldest)
+        if (_state.value.searchableMemory) {
+          memoryArchive.addLast(Turn(oldest.question.take(ARCHIVE_TEXT_LIMIT),
+              oldest.answer.take(ARCHIVE_TEXT_LIMIT)))
+          while (memoryArchive.size > ARCHIVE_LIMIT) memoryArchive.removeFirst()
+        }
+      }
     }
     if (!persistent) return
     if (pendingMemory.size > MEMORY_PENDING_LIMIT) {
@@ -812,6 +878,8 @@ object Engine {
 
   private fun shutdown() {
     voiceActive = false
+    wakeActivated = false
+    stopInterruptMonitor()
     turnJob?.cancel()
     turnJob = null
     stt?.destroy()
@@ -858,6 +926,7 @@ object Engine {
   private fun startVoice() {
     if (voiceActive) return
     voiceActive = true
+    wakeActivated = false
     if (_state.value.liveMode) {
       startLive()
       return
@@ -889,6 +958,8 @@ object Engine {
   private fun pauseVoice(reason: String) {
     if (!voiceActive) return
     voiceActive = false
+    wakeActivated = false
+    stopInterruptMonitor()
     turnJob?.cancel()
     turnJob = null
     stt?.cancel()
@@ -924,20 +995,98 @@ object Engine {
     }
   }
 
+  // Android's speech recognizer is a separate service. The headset call route helps reduce
+  // echo, but we cannot enforce hardware AEC here; this is opt-in and rejects likely TTS text.
+  private fun speechWords(text: String): List<String> =
+      Regex("[\\p{L}\\p{N}]+").findAll(text.lowercase(Locale.ROOT)).map { it.value }.toList()
+
+  private fun looksLikeUserSpeech(text: String): Boolean {
+    val heard = speechWords(text)
+    if (heard.isEmpty()) return false
+    val spoken = speechWords(spokenForEcho.toString())
+    val spokenSet = spoken.toSet()
+    val novel = heard.count { it !in spokenSet }
+    val phrase = heard.joinToString(" ")
+    val stopCommand = phrase in setOf("stop", "wait", "hold on", "freya stop", "wait a second")
+    if (spoken.joinToString(" ").contains(phrase)) return false
+    return if (stopCommand) novel >= 1 else heard.size >= 3 && novel >= 2
+  }
+
+  private fun startInterruptMonitor() {
+    if (!_state.value.chatBargeIn || !voiceActive || interruptListening) return
+    interruptListening = true
+    openInterruptRecognizer()
+  }
+
+  private fun openInterruptRecognizer() {
+    if (!interruptListening || !voiceActive) return
+    try {
+      stt?.start(speechLanguage())
+    } catch (e: Exception) {
+      retryInterruptMonitor(800)
+    }
+  }
+
+  private fun retryInterruptMonitor(wait: Long) {
+    interruptRetry?.cancel()
+    interruptRetry = scope.launch {
+      delay(wait)
+      if (interruptListening && voiceActive) openInterruptRecognizer()
+    }
+  }
+
+  private fun stopInterruptMonitor() {
+    interruptRetry?.cancel()
+    interruptRetry = null
+    if (interruptListening) stt?.cancel()
+    interruptListening = false
+    spokenForEcho.setLength(0)
+  }
+
+  private fun interruptReply() {
+    interruptRetry?.cancel()
+    interruptRetry = null
+    interruptListening = false
+    turnJob?.cancel()
+    turnJob = null
+    tts?.stop()
+    spokenForEcho.setLength(0)
+    log("Reply interrupted by voice")
+    update { it.copy(phase = Phase.LISTENING) }
+  }
+
   private val sttCallbacks =
       object : Stt.Callbacks {
         override fun onSpeechStart() {}
 
         override fun onPartial(text: String) {
+          if (!voiceActive) return
+          if (interruptListening) {
+            if (!looksLikeUserSpeech(text)) return
+            interruptReply()
+          }
           update { it.copy(partial = text) }
         }
 
         override fun onFinal(text: String) {
+          if (!voiceActive) return
+          if (interruptListening) {
+            if (!looksLikeUserSpeech(text)) {
+              retryInterruptMonitor(250)
+              return
+            }
+            interruptReply()
+          }
           errorStreak = 0
           onUtterance(text)
         }
 
         override fun onError(code: Int) {
+          if (!voiceActive) return
+          if (interruptListening && code != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+            retryInterruptMonitor(if (code == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 800 else 300)
+            return
+          }
           when (code) {
             // Nobody spoke: just listen again.
             SpeechRecognizer.ERROR_NO_MATCH,
@@ -960,6 +1109,7 @@ object Engine {
       }
 
   private fun onUtterance(text: String) {
+    if (!voiceActive) return
     val heard = text.trim()
     if (heard.isEmpty()) {
       listen()
@@ -967,15 +1117,16 @@ object Engine {
     }
     var question = heard
     val wakeWord = _state.value.wakeWord.trim()
-    if (wakeWord.isNotEmpty()) {
-      // With a wake word set, everything that does not contain it is ignored.
-      val index = heard.lowercase().indexOf(wakeWord.lowercase())
-      if (index < 0) {
+    if (wakeWord.isNotEmpty() && !wakeActivated) {
+      // Activate once per conversation; subsequent questions do not need the name.
+      val match = Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(wakeWord) + "(?![\\p{L}\\p{N}])",
+          RegexOption.IGNORE_CASE).find(heard)
+      if (match == null) {
         listen()
         return
       }
-      val after = (index + wakeWord.length).coerceAtMost(heard.length)
-      question = heard.substring(after).trim().trimStart(',', '.', '!', '?', ' ')
+      wakeActivated = true
+      question = heard.substring(match.range.last + 1).trim().trimStart(',', '.', '!', '?', ' ')
       if (question.isEmpty()) {
         listen()
         return
@@ -1013,7 +1164,11 @@ object Engine {
         val latency = SystemClock.elapsedRealtime() - startedAt
         update { it.copy(phase = Phase.SPEAKING, latencyMs = latency) }
       }
+      if (_state.value.chatBargeIn) {
+        spokenForEcho.append(' ').append(clean)
+      }
       tts?.speak(clean)
+      startInterruptMonitor()
     }
 
     try {
@@ -1030,7 +1185,7 @@ object Engine {
                   model = settings.model,
                   instructions = instructions(jpeg != null),
                   history = pendingMemory.takeLast(SUMMARY_BATCH) + history.toList(),
-                  memoryContext = if (settings.persistentMemory) memoryContext() else "",
+                  memoryContext = if (settings.persistentMemory) memoryContext(question) else "",
                   question = question,
                   jpeg = jpeg,
                   reasoningEffort = effort,
@@ -1058,11 +1213,11 @@ object Engine {
       }
       chunker.flush()?.let { say(it) }
 
+      awaitSpeechEnd()
       val text = answer.toString().trim()
       if (text.isNotEmpty()) {
         rememberTurn(Turn(question, text))
       }
-      awaitSpeechEnd()
     } catch (e: CancellationException) {
       throw e
     } catch (e: AuthException) {
@@ -1077,9 +1232,13 @@ object Engine {
           if (limit) "ChatGPT plan limit reached. See chatgpt.com/settings/usage"
           else "ChatGPT request failed: ${e.message}",
       )
+      stopInterruptMonitor()
       tts?.speak(spokenError(limit))
       awaitSpeechEnd()
     }
+    val wasMonitoring = interruptListening
+    stopInterruptMonitor()
+    if (wasMonitoring) delay(250)
     listen()
   }
 
