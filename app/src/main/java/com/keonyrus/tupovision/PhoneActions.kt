@@ -63,7 +63,7 @@ internal object PhoneActions {
         ?.lowercase(Locale.ROOT)?.replace(Regex("""\s+"""), " ") ?: return null
     val normalized = when (target) {
       "you tube" -> "youtube"
-      "youtube morphe", "morphe youtube", "morphe" -> "youtube morphe"
+      "youtube morphe", "morphe youtube", "morphe", "youtube morph", "morph youtube", "morph", "you tube morph", "you tube morphe" -> "youtube morphe"
       "you tube music" -> "youtube music"
       else -> target
     }
@@ -92,6 +92,9 @@ internal object PhoneActions {
       } catch (_: Exception) {
         // Fall back to a user-tapped notification if Android blocks the launch.
       }
+    }
+    if (HandsFreeLaunchService.tryLaunch(intent)) {
+      return "Opening $label."
     }
     val manager = context.getSystemService(NotificationManager::class.java)
         ?: return "Open Tupo Vision on your phone and try again."

@@ -46,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -380,7 +381,19 @@ private fun ChatGptSection(state: UiState, onSignIn: () -> Unit) {
 
 @Composable
 private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
+  val context = LocalContext.current
   Section("Settings") {
+    Text("Hands-free app launching (optional)", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Enable the Tupo Vision Hands-free Launch accessibility service to try opening supported apps " +
+            "by explicit voice command while Tupo Vision is in the background. It does not read other " +
+            "apps' screens, perform gestures, or unlock the phone. If the phone is locked or the service " +
+            "is unavailable, tap the usual notification instead. Disable in Android Accessibility at any time.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    OutlinedButton(onClick = {
+      runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+    }) { Text("Open accessibility settings") }
     Text(
         "Change these while the conversation is stopped; they apply from the next start.",
         style = MaterialTheme.typography.bodySmall,

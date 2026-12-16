@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Tupo Vision Memory</string>
+    <string name="hands_free_launch_label">Tupo Vision Hands-free Launch</string>
+    <string name="hands_free_launch_description">Optional: opens supported apps on explicit voice request while your phone is awake and unlocked. Does not read screen content, perform gestures, or unlock the phone. Disable this service at any time.</string>
 </resources>

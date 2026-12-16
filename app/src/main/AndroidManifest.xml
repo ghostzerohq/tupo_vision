@@ -95,6 +95,19 @@
         </service>
 
         <service
+            android:name=".HandsFreeLaunchService"
+            android:exported="true"
+            android:label="@string/hands_free_launch_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/hands_free_launch" />
+        </service>
+
+        <service
             android:name=".KeepAliveService"
             android:enabled="true"
             android:exported="false"
