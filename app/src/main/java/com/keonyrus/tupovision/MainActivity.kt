@@ -432,9 +432,12 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         enabled = !state.running,
         onChange = { Engine.setPersistentMemory(it) },
     )
+    ImportedMemorySettings(state)
     OutlinedButton(onClick = { Engine.clearMemory() }, enabled = !state.running) {
-      Text("Clear conversation memory")
+      Text("Clear all saved memory")
     }
+    Text("Clears recent exchanges, conversation summaries and the imported profile.",
+        style = MaterialTheme.typography.bodySmall)
     SettingSwitch(
         title = "Photo instead of video frame",
         subtitle = "ChatGPT mode only. Sharper for small text, but slower.",
@@ -461,6 +464,46 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
+  }
+}
+
+@Composable
+private fun ImportedMemorySettings(state: UiState) {
+  Text("Import ChatGPT memory", style = MaterialTheme.typography.titleMedium)
+  Text(
+      "Paste a memory summary you have reviewed from ChatGPT. This is a manual copy, not live " +
+          "sync. Your profile is encrypted on this phone, kept separately from conversation " +
+          "summaries, and included in future ChatGPT requests. Do not include passwords or tokens.",
+      style = MaterialTheme.typography.bodySmall,
+  )
+  if (!state.persistentMemory || !state.signedIn || state.liveMode) {
+    Text("Sign in to ChatGPT, turn off Gemini Live and enable Remember conversations first.",
+        style = MaterialTheme.typography.bodySmall)
+    return
+  }
+  StatusLine(state.importedMemoryChars > 0,
+      if (state.importedMemoryChars > 0) "Imported profile saved (${state.importedMemoryChars} characters)"
+      else "No imported profile saved")
+  var draft by remember(state.importedMemoryChars) { mutableStateOf("") }
+  OutlinedTextField(
+      value = draft,
+      onValueChange = { draft = it },
+      label = { Text("Paste memory summary") },
+      supportingText = { Text("${draft.length} / ${Engine.IMPORTED_MEMORY_LIMIT} characters. Saving replaces the previous imported profile.") },
+      isError = draft.length > Engine.IMPORTED_MEMORY_LIMIT,
+      minLines = 3,
+      maxLines = 8,
+      enabled = !state.running,
+      modifier = Modifier.fillMaxWidth(),
+  )
+  OutlinedButton(
+      onClick = { if (Engine.importMemory(draft)) draft = "" },
+      enabled = !state.running && draft.isNotBlank() && draft.length <= Engine.IMPORTED_MEMORY_LIMIT,
+  ) { Text(if (state.importedMemoryChars > 0) "Replace imported memory" else "Save imported memory") }
+  if (state.importedMemoryChars > 0) {
+    TextButton(onClick = { Engine.clearImportedMemory(); draft = "" }, enabled = !state.running) {
+      Text("Remove imported memory")
+    }
   }
 }
 
