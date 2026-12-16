@@ -23,11 +23,31 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare permanent signing key
+        env:
+          MEMORY_KEYSTORE_B64: ${{ secrets.MEMORY_SIGNING_KEYSTORE_B64 }}
+          MEMORY_KEYSTORE_PASSWORD: ${{ secrets.MEMORY_SIGNING_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MEMORY_KEYSTORE_B64" ] || [ -z "$MEMORY_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Permanent Memory signing key is missing. Configure both MEMORY_SIGNING_KEYSTORE_B64 and MEMORY_SIGNING_KEYSTORE_PASSWORD repository secrets before building."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$MEMORY_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/memory-signing.p12"
+          keytool -list -storetype PKCS12 -keystore "$RUNNER_TEMP/memory-signing.p12" -storepass:env MEMORY_KEYSTORE_PASSWORD -alias tupovision > /dev/null
+          echo "SIGNING_KEYSTORE_FILE=$RUNNER_TEMP/memory-signing.p12" >> "$GITHUB_ENV"
+          echo "SIGNING_KEY_ALIAS=tupovision" >> "$GITHUB_ENV"
       - name: Build APK
+        env:
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.MEMORY_SIGNING_KEYSTORE_PASSWORD }}
         run: |
           set -o pipefail
           chmod +x gradlew
           ./gradlew --no-daemon --stacktrace assembleDebug 2>&1 | tee build.log
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/memory-signing.p12"
       - name: Upload build log
         if: always()
         uses: actions/upload-artifact@v4
