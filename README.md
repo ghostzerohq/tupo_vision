@@ -1,5 +1,43 @@
 # Tupo Vision
 
+## Tupo Vision Memory — v0.1.12 community preview
+
+This repository also contains a community-developed Memory edition of the original Tupo Vision project. It retains the original MIT license and attribution. The Memory edition is a separate Android app (`com.keonyrus.tupovision.memory`); its wake phrase is **Hey Freya**.
+
+- [Memory edition source for v0.1.12](https://github.com/ghostzerohq/tupo_vision/tree/9f58acc5edd654f5428dd4b9a64b4e3976e95588)
+- [Verified successful v0.1.12 build and APK artifact](https://github.com/ghostzerohq/tupo_vision/actions/runs/49902534529/artifacts/17047147920) (GitHub sign-in may be required; Actions artifacts expire)
+- [GitHub Releases](https://github.com/ghostzerohq/tupo_vision/releases) — look for the Memory v0.1.12 community preview when published.
+
+### Install the Memory edition
+
+1. Download the Memory APK, extract the ZIP if downloaded from Actions, and install the APK on an Android 12+ phone. Allow installation from the chosen source only as needed.
+2. Pair compatible Meta glasses with Meta AI. In Meta AI, go to Settings → App info, tap App version five times, enable Developer Mode, and install the Device Access Toolkit if prompted.
+3. In Tupo Vision Memory, grant requested Android permissions, link the glasses through Meta AI and approve camera access if desired.
+4. Sign in with your own eligible ChatGPT account, or use your own Gemini API key for Gemini Live. Availability and limits depend on the provider, account and model.
+5. Start a conversation manually first. For hands-free ChatGPT-mode activation, enable experimental Voice Wake Standby with the glasses connected. Say **Hey Freya**, wait for the listening cue, then speak. Say **Go to sleep** or **End call** to return to standby; disable standby to stop wake listening.
+6. Optional: enable persistent memory in ChatGPT mode. Paste a reviewed memory summary under Import ChatGPT memory if desired. This is a manual copy, not synchronization with ChatGPT history. Do not include passwords or tokens.
+
+Existing Memory users should install a same-signed update over their current app rather than uninstalling; uninstalling can erase local data. If Android rejects the signature, do not uninstall until you have backed up anything you need. The original edition and Memory edition use different package IDs.
+
+### Features and limitations
+
+- ChatGPT-mode speech recognition, spoken answers and glasses camera context; voice-only fallback when camera access fails.
+- Experimental hands-free wake/sleep commands, recognizer-readiness cue and improved microphone handoff.
+- Optional encrypted persistent text memory, rolling summaries, searchable conversation archive and manually imported memory profile.
+- Explicit web search requests such as “search the web for…” when supported by the signed-in account/model.
+- Gemini Live mode remains available with a Gemini key; ChatGPT-mode memory features are not promised in Gemini mode.
+- Tested by the Memory edition maintainer on their own setup. This is a developer-mode community preview, not an official Meta or OpenAI app or broadly certified production release. Camera authorization, speech recognition and device compatibility can vary. Standby may increase battery use.
+
+### Privacy and security
+
+The app stores imported profiles and persistent conversation text using AES-GCM with an Android Keystore key. Memory is opt-in, can be cleared in Settings and relevant text is sent to OpenAI when generating responses; older turns may be summarized through OpenAI. Memory is not automatically imported from anyone else's account. Audio recognition in ChatGPT mode uses Android speech services (provider behavior varies); wake standby is designed to use on-device recognition. Camera frames, conversation text and live audio where applicable are sent to the selected AI provider; consult its privacy terms. Camera use requires Meta permission and may fall back to voice only. Disable standby to stop wake listening. Obtain appropriate consent before using the camera or microphone around others.
+
+A preliminary source review of the memory, voice, authentication and response code found no obvious hard-coded private API keys or personal profile data. This is not an independent security audit or a complete scan of historical commits or compiled dependencies. Do not share raw diagnostic logs without reviewing them for private information.
+
+The original MIT copyright and license remain in place. The Meta SDK and cloud services have their own terms. See the original project documentation below.
+
+---
+
 **Your own AI assistant in Ray-Ban Meta glasses.** An open-source Android app that lets the
 glasses talk to ChatGPT or Gemini instead of Meta AI, and lets the model see through the glasses
 camera.
