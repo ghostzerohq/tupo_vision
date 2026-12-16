@@ -152,6 +152,7 @@ object Engine {
   private var sessionStarted = false
   private var streaming = false
   private var serviceStarted = false
+  private var startupJob: Job? = null
 
   // Voice
   private var stt: Stt? = null
@@ -841,7 +842,7 @@ object Engine {
   /**
    * Starts the conversation. [requestPermission] opens the Meta AI app to ask for camera access,
    * which needs the activity, so the screen passes it in. A start from a gesture has no screen
-   * and passes null; camera access must already have been granted then.
+   * and passes null; only an explicit camera grant permits video. Otherwise use voice only.
    */
   fun start(requestPermission: (suspend (Permission) -> PermissionStatus)?) {
     if (_state.value.running) return
@@ -861,40 +862,73 @@ object Engine {
       stopWakeListener()
       AudioRouter.disable(app)
     }
-    update { it.copy(running = true, phase = Phase.CONNECTING, error = null) }
-    scope.launch {
-      var granted = false
-      Wearables.checkPermissionStatus(Permission.CAMERA)
-          .onSuccess { status ->
-            granted = status == PermissionStatus.Granted
-            // A start from the glasses cannot ask, so the answer itself is worth seeing.
-            if (requestPermission == null) log("Gesture: Meta AI reports camera access as $status")
-          }
-          .onFailure { error, _ -> log("Camera permission check: ${error.description}") }
-      if (!granted && requestPermission != null) {
-        granted = requestPermission(Permission.CAMERA) == PermissionStatus.Granted
-      }
-      if (!_state.value.running) return@launch
-      if (!granted) {
-        if (requestPermission == null) MediaWatch.beep(starting = false)
-        fail(
-            if (requestPermission == null) {
-              "No standing camera access. Start once from the app and pick Always allow in Meta AI."
-            } else {
-              "Meta AI did not grant access to the glasses camera"
-            },
-        )
-        shutdown()
-        return@launch
-      }
+    Frames.reset()
+    update { it.copy(running = true, phase = Phase.CONNECTING, error = null, frame = null,
+        frameInfo = "—", sessionState = "—", streamState = "—") }
+    startupJob = scope.launch(start = CoroutineStart.LAZY) {
       try {
-        if (!serviceStarted) KeepAliveService.start(app)
-        serviceStarted = true
-      } catch (e: Exception) {
-        log("Could not start background mode: ${e.message}")
+        var status: PermissionStatus? = null
+        for (attempt in 1..2) {
+          try {
+            Wearables.checkPermissionStatus(Permission.CAMERA)
+                .onSuccess { result ->
+                  status = result
+                  log("Camera permission check: $result")
+                }
+                .onFailure { error, _ ->
+                  log("Camera permission check attempt $attempt: ${error.description}")
+                }
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            log("Camera permission check attempt $attempt: ${e.message}")
+          }
+          if (status != null) break
+          if (attempt == 1) {
+            log("Retrying camera permission check once")
+            delay(500)
+          }
+        }
+        if (status != PermissionStatus.Granted && requestPermission != null) {
+          try {
+            status = requestPermission(Permission.CAMERA)
+            log("Meta AI camera permission response: $status")
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            log("Camera permission request failed: ${e.message}")
+          }
+        }
+        if (!_state.value.running) return@launch
+        try {
+          if (!serviceStarted) KeepAliveService.start(app)
+          serviceStarted = true
+        } catch (e: Exception) {
+          log("Could not start background mode: ${e.message}")
+        }
+        if (status == PermissionStatus.Granted) {
+          openSession()
+        } else {
+          val reason = if (status == null) "Camera permission check unavailable or timed out"
+              else "Glasses camera permission not granted ($status)"
+          startWithoutCamera(reason)
+        }
+      } finally {
+        if (startupJob === coroutineContext[Job]) startupJob = null
       }
-      openSession()
     }
+    startupJob?.start()
+  }
+
+  // Never create a camera session without permission. Audio uses the existing Bluetooth route.
+  private fun startWithoutCamera(reason: String) {
+    if (!_state.value.running) return
+    log("$reason; continuing voice-only. Start a new conversation to retry camera access.")
+    Frames.reset()
+    update { it.copy(frame = null, frameInfo = "Voice only — camera unavailable",
+        streamState = "Voice only", sessionState = "Voice only",
+        error = "$reason. Continuing voice-only; start a new conversation to retry the camera.") }
+    startVoice()
   }
 
   fun stop() {
@@ -1012,6 +1046,8 @@ object Engine {
 
   private fun shutdown(rearmWake: Boolean = false) {
     val keepWake = rearmWake && _state.value.wakeStandby
+    startupJob?.cancel()
+    startupJob = null
     stopWakeListener()
     update { it.copy(wakeStandby = keepWake) }
     voiceActive = false
