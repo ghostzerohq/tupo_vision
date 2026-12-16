@@ -383,6 +383,15 @@ private fun ChatGptSection(state: UiState, onSignIn: () -> Unit) {
 private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
   val context = LocalContext.current
   Section("Settings") {
+    Text("Phone voice commands", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Open Spotify. Search Spotify for Metallica. Play Enter Sandman on Spotify. " +
+            "Search YouTube for a topic. Watch a title on YouTube. Search Netflix for a show. " +
+            "Search Twitch for a game. Search Google Maps for coffee. Navigate to a destination. " +
+            "Search Chrome for a topic. Search Gmail or Calendar if the installed app supports it. " +
+            "Playback and some searches depend on the target app; a search or browser may open instead.",
+        style = MaterialTheme.typography.bodySmall,
+    )
     Text("Hands-free app launching (optional)", style = MaterialTheme.typography.titleMedium)
     Text(
         "Enable the Tupo Vision Hands-free Launch accessibility service to try opening supported apps " +
