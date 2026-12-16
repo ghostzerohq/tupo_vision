@@ -411,7 +411,7 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
     )
     SettingSwitch(
         title = "Voice wake standby (experimental)",
-        subtitle = "Enable with the glasses on while the app is visible. Say Hey Freya alone, wait for the conversation to connect, then ask your question. Say Go to sleep to return to standby. Stop or disable this switch to turn off wake listening. Uses on-device speech recognition, keeps Bluetooth call audio active, and may increase battery use. Requires offline speech support and standing camera permission." +
+        subtitle = "Enable with the glasses on while the app is visible. Say Hey Freya alone, wait for the conversation to connect, then ask your question. Say Go to sleep or End call to end the conversation and return to standby. Stop or disable this switch to turn off wake listening. Uses on-device speech recognition, keeps Bluetooth call audio active, and may increase battery use. Requires offline speech support and standing camera permission." +
             if (state.wakeStandby) "\nArmed" else "",
         checked = state.wakeStandby,
         enabled = state.wakeStandby || (!state.running && !state.liveMode && !state.standby),
@@ -479,14 +479,6 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         },
         singleLine = true,
         enabled = !state.running,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    OutlinedTextField(
-        value = state.wakeWord,
-        onValueChange = { Engine.setWakeWord(it) },
-        label = { Text("Wake word (optional)") },
-        supportingText = { Text("ChatGPT mode only: say this name once to activate each conversation. Leave blank to listen immediately.") },
-        singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
   }
