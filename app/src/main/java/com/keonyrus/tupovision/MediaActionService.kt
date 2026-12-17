@@ -3,6 +3,8 @@ package com.keonyrus.tupovision
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -20,12 +22,27 @@ class MediaActionService : AccessibilityService() {
     internal fun request(pkg: String, query: String, play: Boolean): Boolean {
       val s = connected ?: return false
       if (pkg !in allowed || !s.unlocked()) return false
-      val intent = s.packageManager.getLaunchIntentForPackage(pkg) ?: return false
+      val youtube = pkg != "com.spotify.music"
+      // Only strip generic wrappers when a video search was explicitly requested.
+      val term = if (youtube && play) query.trim()
+          .replace(Regex("""^(?:a|an|some)\s+(.+?)\s+videos?$""", RegexOption.IGNORE_CASE), "$1")
+          .trim() else query
+      if (term.isBlank()) return false
+      // Use the already-supported search link rather than typing into a keyboard.
+      val direct = if (youtube && play) Intent(Intent.ACTION_VIEW,
+          Uri.parse("https://www.youtube.com/results").buildUpon()
+              .appendQueryParameter("search_query", term).build()).setPackage(pkg)
+          .takeIf { it.resolveActivity(s.packageManager) != null } else null
+      val intent = direct ?: s.packageManager.getLaunchIntentForPackage(pkg) ?: return false
       s.cancel()
       return try {
         s.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        s.pending = Request(pkg, query, play, SystemClock.elapsedRealtime() + 18000)
-        Engine.reportMediaAction("Media search requested. Waiting for the app.")
+        val now = SystemClock.elapsedRealtime()
+        s.pending = Request(pkg, term, play, now + 22000,
+            directSearch = direct != null, typed = direct != null, submitted = direct != null,
+            nextAt = if (direct != null) now + 1800 else 0L)
+        Engine.reportMediaAction(if (direct != null) "YouTube search link opened. Waiting for matching results."
+            else "Media search requested. Waiting for the app.")
         s.handler.postDelayed(s.tick, 650)
         true
       } catch (_: Exception) { false }
@@ -36,7 +53,8 @@ class MediaActionService : AccessibilityService() {
   private data class Request(val pkg: String, val query: String, val play: Boolean, val deadline: Long,
       var enteredApp: Boolean = false, var openedSearch: Boolean = false, var typed: Boolean = false,
       var submitted: Boolean = false, var selected: Boolean = false, var playPressed: Boolean = false,
-      var nextAt: Long = 0, var selectedAt: Long = 0)
+      val directSearch: Boolean = false, var nextAt: Long = 0, var selectedAt: Long = 0,
+      var keyboardSince: Long = 0, var resultsReported: Boolean = false)
 
   private val handler = Handler(Looper.getMainLooper())
   private var pending: Request? = null
@@ -138,8 +156,11 @@ class MediaActionService : AccessibilityService() {
     val a = text(n)
     val b = desc(n)
     val identity = id(n)
+    if (pkg != "com.spotify.music" && (identity.contains("channel") ||
+        identity.contains("topic") || a.endsWith(" topic") || b.contains("subscribers") && !b.contains("views"))) return false
     if (identity.contains("suggest") || identity.contains("history") || identity.contains("query") ||
-        identity.contains("search_bar") || identity.contains("search_text")) return false
+        identity.contains("search_bar") || identity.contains("search_text") ||
+        identity.contains("search_edit") || identity.contains("search_query")) return false
     if (a.startsWith("search for ") || b.startsWith("search for ") ||
         a.startsWith("recent search") || b.startsWith("recent search") ||
         a.startsWith("remove ") || b.startsWith("remove ") ||
@@ -155,14 +176,35 @@ class MediaActionService : AccessibilityService() {
     val now = SystemClock.elapsedRealtime()
     if (!unlocked()) return finish("Media automation stopped because the phone is locked.")
     if (now > j.deadline) return finish(if (j.selected) "A matching result was selected, but playback could not be verified."
+        else if (j.directSearch && !j.resultsReported) "Search link sent; the results screen could not be verified."
         else if (j.typed) "Search text entered. No verified matching result or submission was available."
         else "Could not find the app's search field.")
     if (now < j.nextAt) return
     val root = rootInActiveWindow ?: return
-    if (root.packageName?.toString() != j.pkg) {
-      if (j.enteredApp) finish("Media automation stopped because the active app changed.")
+    val activePackage = root.packageName?.toString().orEmpty()
+    if (activePackage != j.pkg) {
+      if (j.enteredApp) {
+        val keyboard = runCatching {
+          Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+              .orEmpty().substringBefore('/')
+        }.getOrDefault("")
+        // The IME can temporarily be the active window while search is submitted.
+        // Never inspect or click that window; wait briefly for the requested app only.
+        if (j.pkg != "com.spotify.music" && !j.selected && keyboard.isNotBlank() && activePackage == keyboard) {
+          if (j.keyboardSince == 0L) {
+            j.keyboardSince = now
+            Engine.reportMediaAction("Waiting for the keyboard to close.")
+          }
+          if (now - j.keyboardSince > 4000L) finish("Media automation stopped: keyboard remained active.")
+        } else {
+          finish("Media automation stopped because the active app changed (" +
+              (if (activePackage == packageName) "Freya" else if (activePackage == "com.android.systemui") "Android system UI" else "other app") +
+              ").")
+        }
+      }
       return
     }
+    j.keyboardSince = 0
     j.enteredApp = true
     val all = nodes(root,j.pkg)
     val query = if (j.play) j.query.replace(Regex("""^some\s+""", RegexOption.IGNORE_CASE), "").trim() else j.query
@@ -217,6 +259,16 @@ class MediaActionService : AccessibilityService() {
     if (!j.selected) {
       // Avoid clicking suggestions while YouTube still has the editable search box open.
       if (j.pkg != "com.spotify.music" && all.any { searchField(it,j.pkg) && it.isFocused }) return
+      // A direct link can briefly leave the old screen visible. Require a visible
+      // search-query label before considering any result on the new screen.
+      if (j.directSearch && all.none {
+        safe(it,j.pkg) && (id(it).contains("search") || searchField(it,j.pkg)) &&
+            (text(it) == norm(query) || desc(it) == norm(query))
+      }) return
+      if (!j.resultsReported) {
+        j.resultsReported = true
+        Engine.reportMediaAction("Search ready. Looking for a matching result.")
+      }
       val candidates = all.filter { result(it,j.pkg,query) }
           .sortedByDescending { if (text(it) == norm(query) || desc(it) == norm(query)) 2 else 1 }
       if (candidates.any { click(it,j.pkg) }) {
