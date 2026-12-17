@@ -97,6 +97,10 @@ data class UiState(
     /** A gesture on the glasses starts and stops the conversation. Not kept across restarts. */
     val standby: Boolean = false,
     val wakeStandby: Boolean = false,
+    val wakeReady: Boolean = false,
+    val wakeInput: String = "",
+    val cameraPermissionPending: Boolean = false,
+    val cameraPermissionLabel: String = "Not checked",
     val wakeStandbyPreferred: Boolean = false,
     val offlineWake: Boolean = true,
     val glassesWake: Boolean = false,
@@ -157,6 +161,7 @@ object Engine {
   private var streaming = false
   private var serviceStarted = false
   private var startupJob: Job? = null
+  private var voiceStartupJob: Job? = null
 
   // Voice
   private var stt: Stt? = null
@@ -166,6 +171,7 @@ object Engine {
   private var errorStreak = 0
   private var wakeStt: Stt? = null
   private var continuousWake: ContinuousWake? = null
+  private var wakeReleasePending: ContinuousWake? = null
   private var offlineWakeFailed = false
   private var glassesWakeFailed = false
   private var wakeJob: Job? = null
@@ -266,14 +272,14 @@ object Engine {
 
   /** Only restore a user-approved preference while an activity is visible. */
   private fun restoreWakeStandbyIfReady() {
-    if (!activityVisible || !wakeRestorePending) return
+    if (!activityVisible || !wakeRestorePending || _state.value.cameraPermissionPending) return
     val s = _state.value
     if (!s.wakeStandbyPreferred || s.wakeStandby) {
       wakeRestorePending = false
       return
     }
     if (s.running || s.liveMode || !s.signedIn || !s.permissionsGranted ||
-        !s.registered || !s.glassesMic || s.standby || !s.hasActiveDevice) return
+        !s.registered || s.standby || !s.hasActiveDevice) return
     wakeRestorePending = false
     setWakeStandby(true)
   }
@@ -433,7 +439,6 @@ object Engine {
   }
 
   fun setGlassesMic(value: Boolean) {
-    if (!value) setWakeStandby(false)
     update { it.copy(glassesMic = value) }
     prefs().edit().putBoolean("glasses_mic", value).apply()
   }
@@ -786,9 +791,9 @@ object Engine {
       return
     }
     if (settings.running || settings.liveMode || !settings.signedIn ||
-        !settings.permissionsGranted || !settings.registered || !settings.glassesMic ||
-        settings.standby) {
-      fail("Stop the conversation, enable the glasses microphone, sign in to ChatGPT and turn off gesture standby first")
+        !settings.permissionsGranted || !settings.registered || !settings.hasActiveDevice ||
+        settings.cameraPermissionPending || settings.standby) {
+      fail("Connect the glasses, finish camera authorization, sign in to ChatGPT and turn off gesture standby first")
       return
     }
     if ((!settings.offlineWake || !settings.language.startsWith("en", ignoreCase = true)) &&
@@ -817,8 +822,19 @@ object Engine {
     wakeJob = null
     wakeStt?.destroy()
     wakeStt = null
-    continuousWake?.stop()
+    continuousWake?.let {
+      it.stop()
+      wakeReleasePending = it
+    }
     continuousWake = null
+    update { it.copy(wakeReady = false, wakeInput = "") }
+  }
+
+  private suspend fun awaitWakeRelease(): Boolean {
+    val previous = wakeReleasePending ?: return true
+    val released = withTimeoutOrNull(3000L) { previous.awaitRelease(); true } == true
+    if (released && wakeReleasePending === previous) wakeReleasePending = null
+    return released
   }
 
   private fun wakeStandbyFailed(reason: String) {
@@ -831,7 +847,11 @@ object Engine {
     stopWakeListener()
     wakeJob = scope.launch {
       delay(300)
-      if (!_state.value.wakeStandby || _state.value.running) return@launch
+      if (!_state.value.wakeStandby || _state.value.running || _state.value.cameraPermissionPending) return@launch
+      if (!awaitWakeRelease()) {
+        wakeStandbyFailed("Previous wake microphone did not release. Toggle standby to retry.")
+        return@launch
+      }
       // Keep media output free even if music starts after standby is armed.
       // The glasses microphone needs the communication route; use the phone for wake only.
       wakeUsesPhoneMic = true
@@ -847,7 +867,7 @@ object Engine {
         wakeUsesPhoneMic = !useGlasses
         log("Starting continuous offline wake; requested input: " + if (useGlasses) "Bluetooth glasses" else "phone")
         continuousWake = ContinuousWake(app, useGlasses,
-            onReady = { route -> log(route) },
+            onReady = { route -> log(route); update { it.copy(wakeReady = true, wakeInput = route) } },
             onWake = { text -> if (_state.value.wakeStandby && !_state.value.running) wakeCallbacks.onFinal(text) },
             onError = { reason ->
               if (_state.value.wakeStandby && !_state.value.running) {
@@ -877,7 +897,7 @@ object Engine {
   }
 
   private fun startWakeUtterance() {
-    if (!_state.value.wakeStandby || _state.value.running) return
+    if (!_state.value.wakeStandby || _state.value.running || _state.value.cameraPermissionPending) return
     if (!wakeUsesPhoneMic && MediaCommands.musicActive(app)) {
       AudioRouter.disable(app)
       wakeUsesPhoneMic = true
@@ -896,6 +916,7 @@ object Engine {
 
   private fun retryWake(delayMs: Long) {
     wakeJob?.cancel()
+    update { it.copy(wakeReady = false) }
     wakeJob = scope.launch {
       delay(delayMs)
       startWakeUtterance()
@@ -903,10 +924,15 @@ object Engine {
   }
 
   private val wakeCallbacks = object : Stt.Callbacks {
+    override fun onReady() {
+      if (_state.value.wakeStandby && !_state.value.running && !_state.value.cameraPermissionPending) {
+        update { it.copy(wakeReady = true, wakeInput = "Android on-device recognition (phone requested)") }
+      }
+    }
     override fun onSpeechStart() {}
     override fun onPartial(text: String) {}
     override fun onFinal(text: String) {
-      if (!_state.value.wakeStandby || _state.value.running) return
+      if (!_state.value.wakeStandby || _state.value.running || _state.value.cameraPermissionPending) return
       wakeErrors = 0
       val command = WakePhrase.command(text)
       if (command == null) {
@@ -916,7 +942,7 @@ object Engine {
       if (command.isBlank()) {
         log("Voice wake phrase accepted")
         if (!MediaCommands.musicActive(app)) MediaWatch.beep(starting = true)
-        start(null)
+        start()
       } else if (PhoneActions.needsAudioHandoff(command)) {
         // Explicit local commands do not need a camera session, model or call audio.
         stopWakeListener()
@@ -930,11 +956,11 @@ object Engine {
         // Other questions still use the existing two-step conversation flow.
         log("Wake phrase with non-local request; opening conversation for follow-up")
         if (!MediaCommands.musicActive(app)) MediaWatch.beep(starting = true)
-        start(null)
+        start()
       }
     }
     override fun onError(code: Int) {
-      if (!_state.value.wakeStandby || _state.value.running) return
+      if (!_state.value.wakeStandby || _state.value.running || _state.value.cameraPermissionPending) return
       when (code) {
         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> retryWake(150)
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
@@ -957,7 +983,7 @@ object Engine {
     } else {
       log("Gesture: starting")
       MediaWatch.beep(starting = true)
-      start(null)
+      start()
     }
   }
 
@@ -974,13 +1000,65 @@ object Engine {
 
   // ---- conversation: glasses side ----
 
-  /**
-   * Starts the conversation. [requestPermission] opens the Meta AI app to ask for camera access,
-   * which needs the activity, so the screen passes it in. A start from a gesture has no screen
-   * and passes null; only an explicit camera grant permits video. Otherwise use voice only.
-   */
-  fun start(requestPermission: (suspend (Permission) -> PermissionStatus)?) {
-    if (_state.value.running) return
+  /** Only this explicit user action can launch the Meta permission contract. */
+  fun requestCameraAccess(request: suspend (Permission) -> PermissionStatus) {
+    val s = _state.value
+    if (!activityVisible || !wearablesReady || !s.registered || s.running || s.cameraPermissionPending) return
+    update { it.copy(cameraPermissionPending = true, cameraPermissionLabel = "Requesting", error = null) }
+    stopWakeListener()
+    scope.launch {
+      try {
+        if (!awaitWakeRelease()) {
+          fail("Wake microphone did not release. Turn standby off and retry camera authorization.")
+          update { it.copy(cameraPermissionLabel = "Not checked") }
+          return@launch
+        }
+        val existing = checkCameraPermission()
+        val status = if (existing == PermissionStatus.Granted) existing
+            else withTimeoutOrNull(90_000L) { request(Permission.CAMERA) }
+        log("Explicit camera permission response: $status")
+        // Confirm the SDK's current state rather than trusting a stale callback.
+        val confirmed = checkCameraPermission()
+        update { it.copy(cameraPermissionLabel = when {
+          confirmed == PermissionStatus.Granted -> "Granted"
+          else -> "Not verified"
+        }) }
+        if (confirmed != PermissionStatus.Granted) {
+          fail("Meta camera authorization was not verified. You can continue voice-only. Retry camera access only from the explicit button.")
+        }
+      } catch (cancel: CancellationException) {
+        throw cancel
+      } catch (error: Exception) {
+        update { it.copy(cameraPermissionLabel = "Not verified") }
+        fail("Camera authorization failed: ${error.message}. Voice-only remains available.")
+      } finally {
+        update { it.copy(cameraPermissionPending = false) }
+        if (_state.value.wakeStandby && !_state.value.running) beginWakeListening()
+        else restoreWakeStandbyIfReady()
+      }
+    }
+  }
+
+  private suspend fun checkCameraPermission(): PermissionStatus? {
+    if (!wearablesReady) return null
+    return withTimeoutOrNull(4000L) {
+      var status: PermissionStatus? = null
+      try {
+        Wearables.checkPermissionStatus(Permission.CAMERA)
+            .onSuccess { result -> status = result; log("Camera permission check: $result") }
+            .onFailure { error, _ -> log("Camera permission check failed: ${error.description}") }
+      } catch (cancel: CancellationException) {
+        throw cancel
+      } catch (error: Exception) {
+        log("Camera permission check failed: ${error.message}")
+      }
+      status
+    }
+  }
+
+  /** Start voice or vision using current permission only; never launch an authorization UI here. */
+  fun start() {
+    if (_state.value.running || _state.value.cameraPermissionPending) return
     if (_state.value.liveMode && !_state.value.geminiKeySet) {
       fail("Save a Gemini API key first")
       return
@@ -995,59 +1073,32 @@ object Engine {
     }
     mediaSafeConversation = MediaCommands.musicActive(app) ||
         (_state.value.wakeStandby && mediaSafeWake)
-    if (_state.value.wakeStandby) {
-      stopWakeListener()
-      AudioRouter.disable(app)
-    }
+    stopWakeListener()
+    AudioRouter.disable(app)
     mediaSafeWake = false
     Frames.reset()
     update { it.copy(running = true, phase = Phase.CONNECTING, error = null, frame = null,
         frameInfo = "—", sessionState = "—", streamState = "—") }
     startupJob = scope.launch(start = CoroutineStart.LAZY) {
       try {
-        var status: PermissionStatus? = null
-        for (attempt in 1..2) {
-          try {
-            Wearables.checkPermissionStatus(Permission.CAMERA)
-                .onSuccess { result ->
-                  status = result
-                  log("Camera permission check: $result")
-                }
-                .onFailure { error, _ ->
-                  log("Camera permission check attempt $attempt: ${error.description}")
-                }
-          } catch (e: CancellationException) {
-            throw e
-          } catch (e: Exception) {
-            log("Camera permission check attempt $attempt: ${e.message}")
-          }
-          if (status != null) break
-          if (attempt == 1) {
-            log("Retrying camera permission check once")
-            delay(500)
-          }
+        if (!awaitWakeRelease()) {
+          fail("Wake microphone did not release. Stop and retry.")
+          shutdown()
+          return@launch
         }
-        if (status != PermissionStatus.Granted && requestPermission != null) {
-          try {
-            status = requestPermission(Permission.CAMERA)
-            log("Meta AI camera permission response: $status")
-          } catch (e: CancellationException) {
-            throw e
-          } catch (e: Exception) {
-            log("Camera permission request failed: ${e.message}")
-          }
-        }
+        val status = checkCameraPermission()
         if (!_state.value.running) return@launch
+        update { it.copy(cameraPermissionLabel = if (status == PermissionStatus.Granted) "Granted" else "Not verified") }
         try {
           if (!serviceStarted) KeepAliveService.start(app)
           serviceStarted = true
-        } catch (e: Exception) {
-          log("Could not start background mode: ${e.message}")
+        } catch (error: Exception) {
+          log("Could not start background mode: ${error.message}")
         }
         if (status == PermissionStatus.Granted) {
           openSession()
         } else {
-          val reason = if (status == null) "Camera permission check unavailable or timed out"
+          val reason = if (status == null) "Camera permission check unavailable"
               else "Glasses camera permission not granted ($status)"
           startWithoutCamera(reason)
         }
@@ -1061,12 +1112,28 @@ object Engine {
   // Never create a camera session without permission. Audio uses the existing Bluetooth route.
   private fun startWithoutCamera(reason: String) {
     if (!_state.value.running) return
-    log("$reason; continuing voice-only. Start a new conversation to retry camera access.")
+    log("$reason; continuing voice-only. Use the Grant/check camera access button to verify permission.")
     Frames.reset()
     update { it.copy(frame = null, frameInfo = "Voice only — camera unavailable",
         streamState = "Voice only", sessionState = "Voice only",
-        error = "$reason. Continuing voice-only; start a new conversation to retry the camera.") }
+        error = "$reason. Continuing voice-only; use the camera access button after stopping.") }
     startVoice()
+  }
+
+  private fun fallbackToVoice(reason: String) {
+    // Detach failed vision without letting an old SDK callback stop a new voice session.
+    val oldCamera = camera
+    val oldSession = session
+    camera = null
+    stream = null
+    session = null
+    sessionStarted = false
+    streaming = false
+    sessionJobs.forEach { it.cancel() }
+    sessionJobs.clear()
+    runCatching { oldCamera?.stop() }
+    runCatching { oldSession?.stop() }
+    startWithoutCamera(reason)
   }
 
   fun stop() {
@@ -1088,20 +1155,27 @@ object Engine {
               sessionJobs +=
                   scope.launch {
                     created.errors.collect { error ->
+                      if (session !== created || !_state.value.running) return@collect
                       log("Session error: ${error.description}")
                       update { it.copy(error = "Glasses: ${error.description}") }
                     }
                   }
               created.start()
+              sessionJobs += scope.launch {
+                delay(STREAM_WAIT_MS)
+                if (session === created && !sessionStarted && !voiceActive && _state.value.running) {
+                  fallbackToVoice("Glasses session did not start")
+                }
+              }
             },
             onFailure = { error, _ ->
-              fail("Could not open a session with the glasses: ${error.description}")
-              shutdown()
+              fallbackToVoice("Could not open a session with the glasses: ${error.description}")
             },
         )
   }
 
   private fun onSessionState(current: DeviceSession, value: DeviceSessionState) {
+    if (session !== current || !_state.value.running) return
     update { it.copy(sessionState = value.toString()) }
     when (value) {
       DeviceSessionState.STARTED -> {
@@ -1115,7 +1189,8 @@ object Engine {
       DeviceSessionState.STOPPED -> {
         if (_state.value.running) {
           log("The glasses ended the session")
-          shutdown()
+          if (!voiceActive && _state.value.phase == Phase.CONNECTING) fallbackToVoice("Glasses session ended before startup")
+          else shutdown(rearmWake = _state.value.wakeStandby)
         }
       }
       else -> Unit
@@ -1134,7 +1209,7 @@ object Engine {
                   scope.launch(Dispatchers.Default) {
                     video.videoStream.collect { frame -> Frames.offer(frame) }
                   }
-              sessionJobs += scope.launch { video.state.collect { onStreamState(it) } }
+              sessionJobs += scope.launch { video.state.collect { if (stream === video) onStreamState(it) } }
               sessionJobs +=
                   scope.launch {
                     video.errorStream.collect { error ->
@@ -1142,21 +1217,20 @@ object Engine {
                     }
                   }
               video.start().onFailure { error, _ ->
-                log("Video stream did not start: ${error.description}")
+                fallbackToVoice("Video stream did not start: ${error.description}")
               }
+              if (stream !== video) return@fold
               // Voice still works if the picture never arrives; say so and carry on without it.
               sessionJobs +=
                   scope.launch {
                     delay(STREAM_WAIT_MS)
                     if (_state.value.running && !streaming && !voiceActive) {
-                      log("No video from the glasses after 10 seconds, continuing without it")
-                      startVoice()
+                      fallbackToVoice("No video from the glasses after 10 seconds")
                     }
                   }
             },
             onFailure = { error, _ ->
-              fail("Glasses camera unavailable: ${error.description}")
-              shutdown()
+              fallbackToVoice("Glasses camera unavailable: ${error.description}")
             },
         )
   }
@@ -1189,6 +1263,8 @@ object Engine {
     val keepWake = rearmWake && _state.value.wakeStandby
     startupJob?.cancel()
     startupJob = null
+    voiceStartupJob?.cancel()
+    voiceStartupJob = null
     listenRetry?.cancel()
     listenRetry = null
     readyCuePending = false
@@ -1251,7 +1327,8 @@ object Engine {
       startLive()
       return
     }
-    scope.launch {
+    voiceStartupJob?.cancel()
+    voiceStartupJob = scope.launch {
       val settings = _state.value
       val routed = settings.glassesMic && !mediaSafeConversation && AudioRouter.enable(app)
       if (mediaSafeConversation) {
@@ -1292,6 +1369,8 @@ object Engine {
     MediaActionService.cancelPending()
     if (!voiceActive) return
     voiceActive = false
+    voiceStartupJob?.cancel()
+    voiceStartupJob = null
     listenRetry?.cancel()
     listenRetry = null
     readyCuePending = false
@@ -1724,7 +1803,8 @@ object Engine {
   // ---- conversation: live voice ----
 
   private fun startLive() {
-    scope.launch {
+    voiceStartupJob?.cancel()
+    voiceStartupJob = scope.launch {
       val key = SecureStore.get(app, GEMINI_KEY)
       if (key == null) {
         fail("No Gemini API key")

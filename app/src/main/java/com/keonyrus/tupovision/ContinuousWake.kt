@@ -13,6 +13,7 @@ import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import java.util.zip.ZipInputStream
 
 /**
@@ -35,15 +36,23 @@ internal class ContinuousWake(
   private val main = Handler(Looper.getMainLooper())
   @Volatile private var stopped = false
   @Volatile private var recorder: AudioRecord? = null
+  private val recorderGate = Any()
+  private val released = CompletableDeferred<Unit>()
 
   fun start() {
     Thread({ run() }, "FreyaContinuousWake").start()
   }
 
   fun stop() {
-    stopped = true
-    runCatching { recorder?.stop() }
+    synchronized(recorderGate) {
+      stopped = true
+      val active = recorder
+      if (active == null) released.complete(Unit)
+      else runCatching { active.stop() }
+    }
   }
+
+  suspend fun awaitRelease() { released.await() }
 
   private fun post(action: () -> Unit) {
     main.post { if (!stopped) action() }
@@ -119,11 +128,13 @@ internal class ContinuousWake(
           .setBufferSizeInBytes(maxOf(min * 2, RATE / 2))
           .build()
       audio = r
-      recorder = r
-      check(r.state == AudioRecord.STATE_INITIALIZED) { "Recorder initialization failed" }
-      check(r.setPreferredDevice(input)) { "Requested microphone could not be selected" }
-      if (stopped) return
-      r.startRecording()
+      synchronized(recorderGate) {
+        if (stopped) return
+        recorder = r
+        check(r.state == AudioRecord.STATE_INITIALIZED) { "Recorder initialization failed" }
+        check(r.setPreferredDevice(input)) { "Requested microphone could not be selected" }
+        r.startRecording()
+      }
       val buffer = ShortArray(1600)
       var lastRoute = -1
       var attempts = 0
@@ -152,9 +163,12 @@ internal class ContinuousWake(
     } catch (e: Throwable) {
       if (!stopped) failure = e.message ?: e.javaClass.simpleName
     } finally {
-      recorder = null
-      runCatching { audio?.stop() }
-      runCatching { audio?.release() }
+      synchronized(recorderGate) {
+        runCatching { audio?.stop() }
+        runCatching { audio?.release() }
+        recorder = null
+        released.complete(Unit)
+      }
       runCatching { recognizer?.close() }
       runCatching { model?.close() }
     }

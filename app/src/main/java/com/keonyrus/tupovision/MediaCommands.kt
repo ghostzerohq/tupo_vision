@@ -30,13 +30,13 @@ internal object MediaCommands {
   private fun actionFor(phrase: String): String? = when (phrase) {
     "pause", "pause music", "pause playback", "pause the music", "pause video", "pause song", "pause the song", "stop music", "stop the music", "stop song", "stop the song", "turn off the music", "turn off music", "pause spotify", "stop spotify" -> "pause"
     "resume", "resume music", "resume the music", "resume playback", "play music", "resume video", "resume spotify", "play spotify", "continue spotify", "continue music", "continue the music", "play the music" -> "play"
-    "next track", "next song", "skip track", "skip song", "skip this song", "skip the song", "change the song", "change song", "play the next song" -> "next"
-    "previous track", "previous song", "go back a song", "play the previous song" -> "previous"
+    "next track", "next song", "skip track", "skip song", "skip this song", "skip the song", "change the song", "change song", "play the next song", "next song on spotify", "skip song on spotify" -> "next"
+    "previous track", "previous song", "go back a song", "play the previous song", "previous song on spotify" -> "previous"
     else -> null
   }
 
   fun recognizes(command: String): Boolean {
-    val phrase = command.lowercase(Locale.ROOT).trim()
+    val phrase = command.lowercase(Locale.ROOT).trim().replace(Regex("""\s+"""), " ")
     return phrase in volumeUp || phrase in volumeDown || actionFor(phrase) != null
   }
 
@@ -55,7 +55,7 @@ internal object MediaCommands {
     }
   }
   fun handle(context: Context, command: String): String? {
-    val phrase = command.lowercase(Locale.ROOT).trim()
+    val phrase = command.lowercase(Locale.ROOT).trim().replace(Regex("""\s+"""), " ")
     if (phrase in volumeUp || phrase in volumeDown) {
       val audio = context.getSystemService(AudioManager::class.java) ?: return "Volume control is unavailable."
       val up = phrase in volumeUp

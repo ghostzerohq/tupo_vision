@@ -76,19 +76,30 @@ class MainActivity : ComponentActivity() {
   // Camera access on the glasses is granted in the Meta AI app, which this launcher opens.
   private val permissionMutex = Mutex()
   private var permissionContinuation: CancellableContinuation<PermissionStatus>? = null
+  private var permissionInFlight = false
   private val wearablesPermission =
       registerForActivityResult(Wearables.RequestPermissionContract()) { result ->
         val status = result.getOrDefault(PermissionStatus.Denied)
-        permissionContinuation?.resume(status)
+        val pending = permissionContinuation
         permissionContinuation = null
+        permissionInFlight = false
+        if (pending?.isActive == true) pending.resume(status)
       }
 
   private suspend fun requestWearablesPermission(permission: Permission): PermissionStatus =
       permissionMutex.withLock {
+        if (permissionInFlight) return@withLock PermissionStatus.Denied
         suspendCancellableCoroutine { continuation ->
+          permissionInFlight = true
           permissionContinuation = continuation
-          continuation.invokeOnCancellation { permissionContinuation = null }
-          wearablesPermission.launch(permission)
+          continuation.invokeOnCancellation { if (permissionContinuation === continuation) permissionContinuation = null }
+          try {
+            wearablesPermission.launch(permission)
+          } catch (error: Exception) {
+            permissionContinuation = null
+            permissionInFlight = false
+            if (continuation.isActive) continuation.resume(PermissionStatus.Denied)
+          }
         }
       }
 
@@ -106,7 +117,8 @@ class MainActivity : ComponentActivity() {
               onRegister = { Engine.register(this) },
               onUnregister = { Engine.unregister(this) },
               onSignIn = { Engine.signIn(this) },
-              onStart = { Engine.start(::requestWearablesPermission) },
+              onStart = { Engine.start() },
+              onCameraAccess = { Engine.requestCameraAccess(::requestWearablesPermission) },
               onCopyLog = ::copyLog,
               onNotificationAccess = ::openNotificationAccess,
           )
@@ -164,6 +176,7 @@ private fun Screen(
     onUnregister: () -> Unit,
     onSignIn: () -> Unit,
     onStart: () -> Unit,
+    onCameraAccess: () -> Unit,
     onCopyLog: () -> Unit,
     onNotificationAccess: () -> Unit,
 ) {
@@ -188,7 +201,7 @@ private fun Screen(
     }
 
     ConversationSection(state, onStart)
-    GlassesSection(state, onGrantPermissions, onInstallMetaAi, onRegister, onUnregister)
+    GlassesSection(state, onGrantPermissions, onInstallMetaAi, onRegister, onUnregister, onCameraAccess)
     AssistantSection(state)
     if (!state.liveMode) ChatGptSection(state, onSignIn)
     SettingsSection(state, onNotificationAccess)
@@ -203,7 +216,7 @@ private fun ConversationSection(state: UiState, onStart: () -> Unit) {
   Section("Conversation") {
     Button(
         onClick = { if (state.running) Engine.stop() else onStart() },
-        enabled = state.running || ready,
+        enabled = !state.cameraPermissionPending && (state.running || ready),
         modifier = Modifier.fillMaxWidth().height(56.dp),
     ) {
       Text(if (state.running) "Stop" else "Start conversation")
@@ -262,6 +275,7 @@ private fun GlassesSection(
     onInstallMetaAi: () -> Unit,
     onRegister: () -> Unit,
     onUnregister: () -> Unit,
+    onCameraAccess: () -> Unit,
 ) {
   Section("1. Glasses") {
     StatusLine(state.permissionsGranted, "Permissions: Bluetooth and microphone")
@@ -283,7 +297,12 @@ private fun GlassesSection(
     StatusLine(state.registered, "App linked to the glasses (${state.registration})")
     if (state.registered) {
       StatusLine(state.hasActiveDevice, "Glasses connected (devices: ${state.deviceCount})")
-      TextButton(onClick = onUnregister) { Text("Unlink") }
+      Text("Camera permission: " + state.cameraPermissionLabel)
+      OutlinedButton(onClick = onCameraAccess, enabled = !state.running && !state.cameraPermissionPending && state.permissionsGranted) {
+        Text(if (state.cameraPermissionPending) "Checking camera access…" else "Grant/check camera access")
+      }
+      Text("Voice conversations never open the permission screen automatically.", style = MaterialTheme.typography.bodySmall)
+      TextButton(onClick = onUnregister, enabled = !state.running && !state.cameraPermissionPending) { Text("Unlink") }
     } else {
       OutlinedButton(onClick = onRegister, enabled = state.permissionsGranted) {
         Text("Link glasses through Meta AI")
@@ -455,12 +474,13 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         title = "Voice wake standby (experimental)",
         subtitle = "Enable with the glasses on. Your choice is saved and automatically restored when you reopen the app with the glasses connected. Say Hey Freya, next song (or another supported media command) directly, or say Hey Freya alone and wait for the conversation to connect before asking questions. Say Go to sleep or End call to return to standby. Stop or turn this switch off to disable auto-restore. Continuous offline wake is English-only; select the input below before enabling standby. The glasses route is experimental and may fall back to the phone. Check the log for the actual input." +
             when {
-              state.wakeStandby -> "\nArmed"
+              state.wakeStandby && state.wakeReady -> "\nArmed — " + state.wakeInput
+              state.wakeStandby -> "\nPreparing microphone / listening session"
               state.wakeStandbyPreferred -> "\nSaved — not listening; reopen with glasses connected or toggle off and on to retry."
               else -> ""
             },
         checked = state.wakeStandbyPreferred,
-        enabled = state.wakeStandbyPreferred || (!state.running && !state.liveMode && !state.standby),
+        enabled = !state.cameraPermissionPending && (state.wakeStandbyPreferred || (!state.running && !state.liveMode && !state.standby)),
         onChange = { Engine.setWakeStandby(it) },
     )
     SettingSwitch(
@@ -479,7 +499,7 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
     )
     SettingSwitch(
         title = "Glasses microphone",
-        subtitle = "Turn off if the glasses hear worse than the phone. The phone listens then.",
+        subtitle = "Conversation microphone only. Choose the separate glasses wake microphone setting for standby.",
         checked = state.glassesMic,
         enabled = !state.running,
         onChange = { Engine.setGlassesMic(it) },
