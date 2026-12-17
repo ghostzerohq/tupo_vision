@@ -257,7 +257,7 @@ class GeminiLive(
     // model keep listening while it talks.
     val record =
         AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            if (callAudio) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.MIC,
             MIC_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,

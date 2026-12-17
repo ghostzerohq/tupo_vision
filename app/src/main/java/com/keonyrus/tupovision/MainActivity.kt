@@ -453,7 +453,7 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
     )
     SettingSwitch(
         title = "Voice wake standby (experimental)",
-        subtitle = "Enable with the glasses on. Your choice is saved and automatically restored when you reopen the app with the glasses connected. Say Hey Freya alone, wait for the conversation to connect, then ask your question. Say Go to sleep or End call to return to standby. Stop or turn this switch off to disable auto-restore. Wake detection uses on-device speech recognition, not ChatGPT; Bluetooth audio remains active and may increase battery use." +
+        subtitle = "Enable with the glasses on. Your choice is saved and automatically restored when you reopen the app with the glasses connected. Say Hey Freya, next song (or another supported media command) directly, or say Hey Freya alone and wait for the conversation to connect before asking questions. Say Go to sleep or End call to return to standby. Stop or turn this switch off to disable auto-restore. This experiment uses the phone microphone and on-device recognition for standby, leaving Bluetooth music routing alone. Wake detection with the phone in a pocket may be less reliable." +
             when {
               state.wakeStandby -> "\nArmed"
               state.wakeStandbyPreferred -> "\nSaved — not listening; reopen with glasses connected or toggle off and on to retry."

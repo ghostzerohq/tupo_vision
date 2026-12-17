@@ -808,14 +808,11 @@ object Engine {
     wakeJob = scope.launch {
       delay(300)
       if (!_state.value.wakeStandby || _state.value.running) return@launch
-      wakeUsesPhoneMic = mediaSafeWake || MediaCommands.musicActive(app)
-      if (wakeUsesPhoneMic) {
-        AudioRouter.disable(app)
-        log("Media-safe wake: using the phone microphone without Bluetooth call audio")
-      } else if (!AudioRouter.enable(app) || AudioRouter.inputDevice(app) == null) {
-        wakeStandbyFailed("Glasses microphone unavailable. Voice wake standby stopped.")
-        return@launch
-      }
+      // Keep media output free even if music starts after standby is armed.
+      // The glasses microphone needs the communication route; use the phone for wake only.
+      wakeUsesPhoneMic = true
+      AudioRouter.disable(app)
+      log("Seamless audio experiment: phone microphone for wake standby; no Bluetooth call audio")
       if (!_state.value.wakeStandby || _state.value.running) {
         if (!_state.value.running) AudioRouter.disable(app)
         return@launch
@@ -859,13 +856,32 @@ object Engine {
     override fun onFinal(text: String) {
       if (!_state.value.wakeStandby || _state.value.running) return
       wakeErrors = 0
-      val words = speechWords(text).joinToString(" ")
-      if (words in setOf("hey freya", "hey freyja", "hey freia", "hey fraya", "hey freja", "hey freyah", "hey frey a", "hey frey uh")) {
-        log("Voice wake phrase accepted")
-        MediaWatch.beep(starting = true)
-        start(null)
-      } else {
+      val wakePrefix = Regex("""^hey\s+(?:freya|freyja|freia|fraya|freja|freyah|frey\s+a|frey\s+uh)\b[\s,.:!?-]*""", RegexOption.IGNORE_CASE)
+      val heard = text.trim()
+      val prefix = wakePrefix.find(heard)
+      if (prefix == null) {
         retryWake(250)
+        return
+      }
+      val command = heard.substring(prefix.range.last + 1).trim()
+      if (command.isBlank()) {
+        log("Voice wake phrase accepted")
+        if (!MediaCommands.musicActive(app)) MediaWatch.beep(starting = true)
+        start(null)
+      } else if (PhoneActions.needsAudioHandoff(command)) {
+        // Explicit local commands do not need a camera session, model or call audio.
+        stopWakeListener()
+        AudioRouter.disable(app)
+        val answer = runCatching { PhoneActions.handle(app, command) }
+            .getOrNull() ?: "Command could not be handled."
+        update { it.copy(question = command, answer = answer, partial = "", latencyMs = null, error = null) }
+        log("Wake command handoff: $answer")
+        beginWakeListening()
+      } else {
+        // Other questions still use the existing two-step conversation flow.
+        log("Wake phrase with non-local request; opening conversation for follow-up")
+        if (!MediaCommands.musicActive(app)) MediaWatch.beep(starting = true)
+        start(null)
       }
     }
     override fun onError(code: Int) {
@@ -929,7 +945,7 @@ object Engine {
       return
     }
     mediaSafeConversation = MediaCommands.musicActive(app) ||
-        (_state.value.wakeStandby && wakeUsesPhoneMic)
+        (_state.value.wakeStandby && mediaSafeWake)
     if (_state.value.wakeStandby) {
       stopWakeListener()
       AudioRouter.disable(app)
@@ -1667,7 +1683,11 @@ object Engine {
         return@launch
       }
       val wantGlasses = _state.value.glassesMic
-      val onGlasses = AudioRouter.enableCall(app, wantGlasses)
+      val onGlasses = if (mediaSafeConversation || MediaCommands.musicActive(app)) {
+        AudioRouter.disable(app)
+        log("Media-safe live conversation: not requesting Bluetooth call audio")
+        false
+      } else AudioRouter.enableCall(app, wantGlasses)
       if (wantGlasses && !onGlasses) {
         log("Glasses audio unavailable over Bluetooth, using the phone")
       }

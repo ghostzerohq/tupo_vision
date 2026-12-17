@@ -30,7 +30,7 @@ internal object MediaCommands {
   private fun actionFor(phrase: String): String? = when (phrase) {
     "pause", "pause music", "pause playback", "pause the music", "pause video" -> "pause"
     "resume", "resume music", "resume the music", "resume playback", "play music", "resume video" -> "play"
-    "next track", "next song", "skip track", "skip song", "skip this song", "play the next song" -> "next"
+    "next track", "next song", "skip track", "skip song", "skip this song", "skip the song", "change the song", "change song", "play the next song" -> "next"
     "previous track", "previous song", "go back a song", "play the previous song" -> "previous"
     else -> null
   }
