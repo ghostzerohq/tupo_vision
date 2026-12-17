@@ -61,7 +61,8 @@ internal object PhoneActions {
   private val searchAppFirst = Regex("""^(?:search|find|look up|look for)\s+(?:on\s+)?($appWords)\s+(?:for\s+)?(.+)$""", RegexOption.IGNORE_CASE)
   private val searchAppLast = Regex("""^(?:search(?: for)?|find|look up|look for)\s+(.+?)\s+(?:on|in|using)\s+($appWords)$""", RegexOption.IGNORE_CASE)
   private val playAppLast = Regex("""^(?:play|watch|listen to|start)\s+(.+?)\s+(?:on|in|using)\s+($appWords)$""", RegexOption.IGNORE_CASE)
-  private val directions = Regex("""^(?:navigate to|give me directions to|directions to|take me to|drive to)\s+(.+)$""", RegexOption.IGNORE_CASE)
+  private val directions = Regex("""^(?:navigate(?: me)? to|give me directions to|directions to|take me to|drive(?: me)? to)\s+(.+)$""", RegexOption.IGNORE_CASE)
+  private val savedPlace = Regex("""^(?:navigate(?: me)?|take me|drive(?: me)?|directions)\s+(home|to work)$""", RegexOption.IGNORE_CASE)
   private val channel = Regex("""^(?:open|watch|play)\s+(?:the\s+)?(?:twitch\s+)?channel\s+([a-z0-9_]{1,25})\s+on\s+twitch$""", RegexOption.IGNORE_CASE)
 
   private fun packagesFor(app: String): List<String> = when (app) {
@@ -155,9 +156,27 @@ internal object PhoneActions {
         "Opening driving directions in Google Maps.")
   }
 
+  private fun cleanCommand(speech: String): String =
+      speech.trim().replaceFirst(prefix, "").trim().trimEnd('.', '!', '?').trim()
+
+  /** Commands that need the call-audio route released before execution. */
+  fun needsAudioHandoff(speech: String): Boolean {
+    val command = cleanCommand(speech)
+    if (MediaCommands.recognizes(command) || directions.matches(command) || savedPlace.matches(command)) return true
+    val mediaApps = setOf("spotify", "youtube", "youtube morphe", "youtube music", "netflix", "twitch")
+    playAppLast.matchEntire(command)?.let { return normalizeApp(it.groupValues[2]) in mediaApps }
+    combined.matchEntire(command)?.let {
+      val app = normalizeApp(it.groupValues[1])
+      val verb = it.groupValues[2].lowercase(Locale.ROOT)
+      return (app in mediaApps && verb in setOf("play", "watch", "listen to", "start")) ||
+          (app == "google maps" && verb in setOf("navigate to", "drive to", "give me directions to"))
+    }
+    return channel.matches(command)
+  }
+
   /** Null means this is a regular conversation, not an explicit supported command. */
   fun handle(context: Context, speech: String): String? {
-    val command = speech.trim().replaceFirst(prefix, "").trim().trimEnd('.', '!', '?').trim()
+    val command = cleanCommand(speech)
     MediaActionService.cancelPending()
     MediaCommands.handle(context, command)?.let { return it }
     combined.matchEntire(command)?.let {
@@ -188,6 +207,9 @@ internal object PhoneActions {
     }
     searchAppFirst.matchEntire(command)?.let {
       return search(context, normalizeApp(it.groupValues[1]), it.groupValues[2])
+    }
+    savedPlace.matchEntire(command)?.let {
+      return navigate(context, it.groupValues[1].lowercase(Locale.ROOT).removePrefix("to "))
     }
     directions.matchEntire(command)?.let { return navigate(context, it.groupValues[1]) }
     youtubeSearch.matchEntire(command)?.let { match ->

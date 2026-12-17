@@ -228,6 +228,12 @@ class MediaActionService : AccessibilityService() {
       return
     }
     if (MediaCommands.isPlaying(this,j.pkg,query)) return finish("Playback verified in the requested app.")
+    // Do not tap another Play control if the selected result already started playback.
+    // Metadata can lag behind the transport state, so do not treat that as permission to toggle.
+    if (MediaCommands.isPackagePlaying(this, j.pkg)) {
+      if (now - j.selectedAt > 6500) finish("Playback started; the matching title could not be verified.")
+      return
+    }
     // Artist/album pages sometimes need a separate Play button. Require a matching visible label.
     if (!j.playPressed && now - j.selectedAt > 1800 &&
         all.any { safe(it,j.pkg) && !it.isEditable && (matching(text(it),query) || matching(desc(it),query)) }) {

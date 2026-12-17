@@ -17,6 +17,29 @@ internal object MediaCommands {
         ?.getActiveSessions(ComponentName(context,MediaWatchService::class.java))
         .orEmpty().filter { it.packageName in supported }
   }.getOrDefault(emptyList())
+  fun isPackagePlaying(context: Context, pkg: String): Boolean =
+      sessions(context).any { it.packageName == pkg && it.playbackState?.state == PlaybackState.STATE_PLAYING }
+
+  // Check the media session as well as Android's music stream, since either can be unavailable.
+  fun musicActive(context: Context): Boolean =
+      sessions(context).any { it.playbackState?.state == PlaybackState.STATE_PLAYING } ||
+          runCatching { context.getSystemService(AudioManager::class.java)?.isMusicActive == true }.getOrDefault(false)
+
+  private val volumeUp = setOf("volume up", "turn up the volume", "increase volume", "turn the volume up")
+  private val volumeDown = setOf("volume down", "turn down the volume", "decrease volume", "turn the volume down")
+  private fun actionFor(phrase: String): String? = when (phrase) {
+    "pause", "pause music", "pause playback", "pause the music", "pause video" -> "pause"
+    "resume", "resume music", "resume the music", "resume playback", "play music", "resume video" -> "play"
+    "next track", "next song", "skip track", "skip song", "skip this song", "play the next song" -> "next"
+    "previous track", "previous song", "go back a song", "play the previous song" -> "previous"
+    else -> null
+  }
+
+  fun recognizes(command: String): Boolean {
+    val phrase = command.lowercase(Locale.ROOT).trim()
+    return phrase in volumeUp || phrase in volumeDown || actionFor(phrase) != null
+  }
+
   fun isPlaying(context: Context, pkg: String, query: String): Boolean {
     val words = query.lowercase(Locale.ROOT).split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotBlank() }
     return words.isNotEmpty() && sessions(context).any { c ->
@@ -33,21 +56,15 @@ internal object MediaCommands {
   }
   fun handle(context: Context, command: String): String? {
     val phrase = command.lowercase(Locale.ROOT).trim()
-    if (phrase in setOf("volume up","turn up the volume","increase volume","volume down","turn down the volume","decrease volume")) {
+    if (phrase in volumeUp || phrase in volumeDown) {
       val audio = context.getSystemService(AudioManager::class.java) ?: return "Volume control is unavailable."
-      val up = phrase in setOf("volume up","turn up the volume","increase volume")
+      val up = phrase in volumeUp
       return runCatching {
         audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER, 0)
         if (up) "Music volume increased." else "Music volume decreased."
       }.getOrDefault("Could not adjust music volume.")
     }
-    val action = when (phrase) {
-      "pause","pause music","pause playback","pause the music","pause video" -> "pause"
-      "resume","resume music","resume playback","play music","resume video" -> "play"
-      "next track","next song","skip track","skip song","skip this song" -> "next"
-      "previous track","previous song","go back a song" -> "previous"
-      else -> return null
-    }
+    val action = actionFor(phrase) ?: return null
     if (!MediaWatch.hasAccess(context)) return "Enable Tupo Vision notification access for media controls."
     val sessions = sessions(context)
     val playing = sessions.filter { it.playbackState?.state == PlaybackState.STATE_PLAYING }

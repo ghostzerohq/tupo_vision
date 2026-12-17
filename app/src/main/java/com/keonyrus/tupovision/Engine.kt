@@ -165,6 +165,9 @@ object Engine {
   private var wakeStt: Stt? = null
   private var wakeJob: Job? = null
   private var wakeErrors = 0
+  private var mediaSafeWake = false
+  private var wakeUsesPhoneMic = false
+  private var mediaSafeConversation = false
   private var wakeRestorePending = false
   private var activityVisible = false
   private var interruptListening = false
@@ -805,7 +808,11 @@ object Engine {
     wakeJob = scope.launch {
       delay(300)
       if (!_state.value.wakeStandby || _state.value.running) return@launch
-      if (!AudioRouter.enable(app) || AudioRouter.inputDevice(app) == null) {
+      wakeUsesPhoneMic = mediaSafeWake || MediaCommands.musicActive(app)
+      if (wakeUsesPhoneMic) {
+        AudioRouter.disable(app)
+        log("Media-safe wake: using the phone microphone without Bluetooth call audio")
+      } else if (!AudioRouter.enable(app) || AudioRouter.inputDevice(app) == null) {
         wakeStandbyFailed("Glasses microphone unavailable. Voice wake standby stopped.")
         return@launch
       }
@@ -822,7 +829,12 @@ object Engine {
 
   private fun startWakeUtterance() {
     if (!_state.value.wakeStandby || _state.value.running) return
-    if (AudioRouter.inputDevice(app) == null) {
+    if (!wakeUsesPhoneMic && MediaCommands.musicActive(app)) {
+      AudioRouter.disable(app)
+      wakeUsesPhoneMic = true
+      log("Media started: switching wake recognition away from Bluetooth call audio")
+    }
+    if (!wakeUsesPhoneMic && AudioRouter.inputDevice(app) == null) {
       wakeStandbyFailed("Glasses disconnected. Voice wake standby stopped.")
       return
     }
@@ -859,7 +871,7 @@ object Engine {
     override fun onError(code: Int) {
       if (!_state.value.wakeStandby || _state.value.running) return
       when (code) {
-        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> retryWake(400)
+        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> retryWake(if (wakeUsesPhoneMic) 1000 else 400)
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
           wakeStandbyFailed("Microphone permission lost. Voice wake standby stopped.")
         else -> {
@@ -916,10 +928,13 @@ object Engine {
       fail("Grant the Bluetooth and microphone permissions first")
       return
     }
+    mediaSafeConversation = MediaCommands.musicActive(app) ||
+        (_state.value.wakeStandby && wakeUsesPhoneMic)
     if (_state.value.wakeStandby) {
       stopWakeListener()
       AudioRouter.disable(app)
     }
+    mediaSafeWake = false
     Frames.reset()
     update { it.copy(running = true, phase = Phase.CONNECTING, error = null, frame = null,
         frameInfo = "—", sessionState = "—", streamState = "—") }
@@ -992,6 +1007,7 @@ object Engine {
   fun stop() {
     if (!_state.value.running) return
     log("Stopped")
+    mediaSafeWake = false
     setWakeStandby(false)
     shutdown()
   }
@@ -1172,8 +1188,10 @@ object Engine {
     }
     scope.launch {
       val settings = _state.value
-      val routed = settings.glassesMic && AudioRouter.enable(app)
-      if (settings.glassesMic && !routed) {
+      val routed = settings.glassesMic && !mediaSafeConversation && AudioRouter.enable(app)
+      if (mediaSafeConversation) {
+        log("Media-safe conversation: not requesting Bluetooth call audio")
+      } else if (settings.glassesMic && !routed) {
         log("Glasses microphone unavailable over Bluetooth, using the phone microphone")
       }
       if (!voiceActive) return@launch
@@ -1235,7 +1253,7 @@ object Engine {
     update { it.copy(phase = Phase.LISTENING) }
     if (readyCuePending && !recognizer.hasSpeechStarted) {
       readyCuePending = false
-      listeningCue(AudioRouter.isRouted)
+      if (!mediaSafeConversation) listeningCue(AudioRouter.isRouted)
       log("Microphone ready")
     }
   }
@@ -1437,6 +1455,19 @@ object Engine {
       log(if (rearm) "Returning to voice wake standby" else "Conversation ended by voice")
       MediaWatch.beep(starting = false)
       shutdown(rearmWake = rearm)
+      return
+    }
+    if (PhoneActions.needsAudioHandoff(heard)) {
+      val rearm = _state.value.wakeStandby
+      // End recognition and release SCO before the media or navigation action. Do this
+      // before dispatch: shutdown cancels old accessibility requests, not this new one.
+      mediaSafeWake = rearm
+      log("Audio handoff: ending conversation before local command")
+      shutdown(rearmWake = rearm)
+      val answer = PhoneActions.handle(app, heard) ?: "Command could not be handled."
+      update { it.copy(question = heard, answer = answer, partial = "", latencyMs = null, error = null) }
+      log("Local handoff: $answer")
+      // No spoken confirmation here: it could interrupt the media just requested.
       return
     }
     val localAnswer = PhoneActions.handle(app, heard)
