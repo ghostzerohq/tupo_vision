@@ -33,6 +33,9 @@ class MediaActionService : AccessibilityService() {
           Uri.parse("https://www.youtube.com/results").buildUpon()
               .appendQueryParameter("search_query", term).build()).setPackage(pkg)
           .takeIf { it.resolveActivity(s.packageManager) != null } else null
+      // No speculative UI search for video playback: use the known link or
+      // let PhoneActions open search without automated result clicks.
+      if (youtube && play && direct == null) return false
       val intent = direct ?: s.packageManager.getLaunchIntentForPackage(pkg) ?: return false
       s.cancel()
       return try {
@@ -168,6 +171,45 @@ class MediaActionService : AccessibilityService() {
     // Only click a result when all requested terms are actually present in a visible label.
     return matching(a,query) || matching(b,query)
   }
+  // A matching label alone is not a video: a Subscribe button can contain a
+  // channel name. For YouTube use only a self-clickable, identifiable video
+  // card. Never climb to a parent or tap an unlabeled/generic control.
+  private val blockedVideoControl = Regex(
+      """\b(subscribe|subscribed|unsubscribe|subscribers|membership|join|notification|notifications|channel|topic|playlist|save|share|download|like|dislike|report|options|settings|search|sponsored|advertisement|ad)\b""",
+      RegexOption.IGNORE_CASE)
+  private val videoDuration = Regex(
+      """(?:\b\d{1,2}:\d{2}(?::\d{2})?\b|\b\d+\s+(?:hours?|minutes?|seconds?)\b)""",
+      RegexOption.IGNORE_CASE)
+  private val videoViews = Regex("""\b(?:views?|watching)\b""", RegexOption.IGNORE_CASE)
+  private fun videoCard(n: AccessibilityNodeInfo, pkg: String, query: String): Boolean {
+    if (!safe(n,pkg) || n.isEditable || !n.isClickable || n.isCheckable) return false
+    val cls = n.className?.toString().orEmpty().lowercase(Locale.ROOT)
+    if (cls.contains("button") || cls.contains("switch") || cls.contains("checkbox")) return false
+    val identity = id(n).substringAfterLast('/')
+    val raw = listOf(n.text.orEmpty().toString(), n.contentDescription.orEmpty().toString()).joinToString(" ")
+    if (blockedVideoControl.containsMatchIn(raw) ||
+        blockedVideoControl.containsMatchIn(identity.replace('_', ' '))) return false
+    if (!matching(raw,query) || !videoDuration.containsMatchIn(raw) ||
+        !videoViews.containsMatchIn(raw)) return false
+    // Reject cards containing account-action controls even if the parent is
+    // labeled like a video. A partial tree is not sufficient evidence.
+    val queue = java.util.ArrayDeque<AccessibilityNodeInfo>()
+    queue.add(n)
+    var seen = 0
+    while (queue.isNotEmpty()) {
+      if (++seen > 100) return false
+      val child = queue.removeFirst()
+      if (!safe(child,pkg)) continue
+      val label = listOf(text(child), desc(child), id(child).replace('_',' ')).joinToString(" ")
+      if (Regex("""\b(subscribe|subscribed|unsubscribe|join|membership|notification|notifications)\b""").containsMatchIn(label)) return false
+      if (child.childCount > 50) return false
+      for (i in 0 until child.childCount) child.getChild(i)?.let { queue.add(it) }
+    }
+    val bounds = android.graphics.Rect()
+    n.getBoundsInScreen(bounds)
+    return bounds.height() in 1..(resources.displayMetrics.heightPixels / 2)
+  }
+
   private fun playButton(n: AccessibilityNodeInfo, pkg: String): Boolean =
       safe(n,pkg) && !n.isEditable && (text(n) in setOf("play","play music","play video","play all") ||
           desc(n) in setOf("play","play music","play video","play all"))
@@ -177,6 +219,7 @@ class MediaActionService : AccessibilityService() {
     if (!unlocked()) return finish("Media automation stopped because the phone is locked.")
     if (now > j.deadline) return finish(if (j.selected) "A matching result was selected, but playback could not be verified."
         else if (j.directSearch && !j.resultsReported) "Search link sent; the results screen could not be verified."
+        else if (j.directSearch) "No safely identifiable matching video. No result was clicked."
         else if (j.typed) "Search text entered. No verified matching result or submission was available."
         else "Could not find the app's search field.")
     if (now < j.nextAt) return
@@ -269,9 +312,21 @@ class MediaActionService : AccessibilityService() {
         j.resultsReported = true
         Engine.reportMediaAction("Search ready. Looking for a matching result.")
       }
-      val candidates = all.filter { result(it,j.pkg,query) }
-          .sortedByDescending { if (text(it) == norm(query) || desc(it) == norm(query)) 2 else 1 }
-      if (candidates.any { click(it,j.pkg) }) {
+      val clicked = if (j.pkg != "com.spotify.music") {
+        // Do not retry a different control after a click. No ancestor fallback.
+        val video = all.firstOrNull { videoCard(it,j.pkg,query) }
+        if (video != null) {
+          val currentRoot = rootInActiveWindow
+          if (currentRoot?.packageName?.toString() != j.pkg || !unlocked()) return
+          if (!video.refresh() || !videoCard(video,j.pkg,query)) return
+          video.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        } else false
+      } else {
+        val candidates = all.filter { result(it,j.pkg,query) }
+            .sortedByDescending { if (text(it) == norm(query) || desc(it) == norm(query)) 2 else 1 }
+        candidates.any { click(it,j.pkg) }
+      }
+      if (clicked) {
         j.selected = true
         j.selectedAt = now
         j.nextAt = now + 1800
@@ -287,7 +342,7 @@ class MediaActionService : AccessibilityService() {
       return
     }
     // Artist/album pages sometimes need a separate Play button. Require a matching visible label.
-    if (!j.playPressed && now - j.selectedAt > 1800 &&
+    if (j.pkg == "com.spotify.music" && !j.playPressed && now - j.selectedAt > 1800 &&
         all.any { safe(it,j.pkg) && !it.isEditable && (matching(text(it),query) || matching(desc(it),query)) }) {
       val button = all.firstOrNull { playButton(it,j.pkg) }
       if (button != null && click(button,j.pkg)) {
