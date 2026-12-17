@@ -17,9 +17,9 @@ import kotlinx.coroutines.CompletableDeferred
 import java.util.zip.ZipInputStream
 
 /**
- * Continuous local speech decoding for the wake phrase. No network, no focus request, no
- * communication-mode changes. Audio is discarded after decoding. Only a matched utterance
- * leaves this component. The experimental Bluetooth route must be verified by AudioRecord.
+ * Continuous local speech decoding for the wake phrase. No network or focus request.
+ * The caller may establish a Bluetooth communication route before starting. Audio is
+ * discarded after decoding; the actual microphone route is verified by AudioRecord.
  */
 internal class ContinuousWake(
     private val context: Context,
@@ -121,7 +121,7 @@ internal class ContinuousWake(
       val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
       check(min > 0) { "Unsupported recording format" }
       val r = AudioRecord.Builder()
-          .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+          .setAudioSource(if (glasses) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION)
           .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE)
               .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
               .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())

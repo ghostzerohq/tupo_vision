@@ -179,6 +179,7 @@ object Engine {
   private var wakeReleasePending: ContinuousWake? = null
   private var offlineWakeFailed = false
   private var glassesWakeFailed = false
+  private var glassesWakeRetried = false
   private var wakeJob: Job? = null
   private var wakeErrors = 0
   private var mediaSafeWake = false
@@ -841,6 +842,7 @@ object Engine {
     wakeErrors = 0
     offlineWakeFailed = false
     glassesWakeFailed = false
+    glassesWakeRetried = false
     wakeRestorePending = false
     if (remember) rememberWakeStandby(true)
     update { it.copy(wakeStandby = true, error = null) }
@@ -882,18 +884,36 @@ object Engine {
         wakeStandbyFailed("Previous wake microphone did not release. Toggle standby to retry.")
         return@launch
       }
-      // Keep media output free even if music starts after standby is armed.
-      // The glasses microphone needs the communication route; use the phone for wake only.
+      // Phone-only standby leaves media audio free. Opting into glasses wake instead
+      // permits the Bluetooth communication route, which can affect media quality.
       wakeUsesPhoneMic = true
       AudioRouter.disable(app)
-      log("Wake standby: releasing explicit Bluetooth call route")
-      if (!_state.value.wakeStandby || _state.value.running) {
-        if (!_state.value.running) AudioRouter.disable(app)
-        return@launch
-      }
       val s = _state.value
       if (s.offlineWake && s.language.startsWith("en", ignoreCase = true) && !offlineWakeFailed) {
-        val useGlasses = s.glassesWake && !glassesWakeFailed
+        var useGlasses = s.glassesWake && !glassesWakeFailed
+        if (useGlasses) {
+          log("Wake standby: requesting Bluetooth communication route")
+          if (!AudioRouter.enable(app, preferGlasses = true)) {
+            delay(500)
+            if (!_state.value.wakeStandby || _state.value.running || _state.value.cameraPermissionPending) return@launch
+            log("Wake standby: retrying Bluetooth communication route")
+            if (!AudioRouter.enable(app, preferGlasses = true)) {
+              glassesWakeFailed = true
+              useGlasses = false
+              log("Bluetooth communication route unavailable; falling back to phone microphone")
+            }
+          }
+          if (!_state.value.wakeStandby || _state.value.running || _state.value.cameraPermissionPending) {
+            AudioRouter.disable(app)
+            return@launch
+          }
+        }
+        if (!useGlasses) {
+          AudioRouter.disable(app)
+          log("Wake standby: using phone microphone; Bluetooth call route released")
+        } else {
+          log("Wake standby: Bluetooth communication route selected; verifying recorder input")
+        }
         wakeUsesPhoneMic = !useGlasses
         log("Starting continuous offline wake; requested input: " + if (useGlasses) "Bluetooth glasses" else "phone")
         continuousWake = ContinuousWake(app, useGlasses,
@@ -903,8 +923,13 @@ object Engine {
               if (_state.value.wakeStandby && !_state.value.running) {
                 log("Continuous wake error: $reason")
                 if (useGlasses) {
-                  glassesWakeFailed = true
-                  log("Glasses input unavailable; retrying continuous wake with phone microphone")
+                  if (!glassesWakeRetried) {
+                    glassesWakeRetried = true
+                    log("Glasses recorder route unavailable; retrying Bluetooth once")
+                  } else {
+                    glassesWakeFailed = true
+                    log("Glasses input unavailable; retrying continuous wake with phone microphone")
+                  }
                 } else {
                   offlineWakeFailed = true
                   log("Continuous wake unavailable; falling back to Android on-device recognition")
@@ -1046,6 +1071,7 @@ object Engine {
           update { it.copy(cameraPermissionLabel = "Not checked") }
           return@launch
         }
+        AudioRouter.disable(app)
         val existing = checkCameraPermission()
         val status = if (existing == PermissionStatus.Granted) existing
             else withTimeoutOrNull(90_000L) { request(Permission.CAMERA) }
@@ -1347,6 +1373,8 @@ object Engine {
     }
     if (keepWake) {
       wakeErrors = 0
+      glassesWakeFailed = false
+      glassesWakeRetried = false
       beginWakeListening()
     }
   }

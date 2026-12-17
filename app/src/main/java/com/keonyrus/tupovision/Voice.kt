@@ -262,17 +262,24 @@ object AudioRouter {
   }
 
   /** Returns true when microphone and speaker are now on a Bluetooth headset. */
-  suspend fun enable(context: Context): Boolean {
-    if (routed) return true
+  suspend fun enable(context: Context, preferGlasses: Boolean = false): Boolean {
+    if (routed) return if (preferGlasses) onHeadset else true
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     val headset =
         runCatching {
-              audio.availableCommunicationDevices.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-              }
+          val devices = audio.availableCommunicationDevices.filter {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+          }
+          if (!preferGlasses) devices.firstOrNull()
+          else {
+            val named = devices.filter {
+              val name = it.productName.toString().lowercase(java.util.Locale.ROOT)
+              "ray-ban" in name || "ray ban" in name || "meta" in name || "oakley" in name
             }
-            .getOrNull() ?: return false
+            named.singleOrNull() ?: devices.singleOrNull()
+          }
+        }.getOrNull() ?: return false
     previousMode = audio.mode
     routed = true
     val accepted =
@@ -285,7 +292,7 @@ object AudioRouter {
     val connected =
         accepted &&
             withTimeoutOrNull(ROUTE_TIMEOUT_MS) {
-              while (audio.communicationDevice?.type != headset.type) delay(100)
+              while (if (preferGlasses) audio.communicationDevice?.id != headset.id else audio.communicationDevice?.type != headset.type) delay(100)
               true
             } == true
     if (!connected) disable(context)

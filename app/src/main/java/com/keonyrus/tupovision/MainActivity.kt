@@ -548,7 +548,7 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
     )
     SettingSwitch(
         title = "Glasses wake microphone (experimental)",
-        subtitle = "Try the Bluetooth microphone without forcing call audio. If Android cannot route it, the phone microphone is used. Check logs for the actual route.",
+        subtitle = "Prioritize the glasses microphone using Bluetooth call audio during standby. This may affect music quality and battery life. If Android cannot route it, the phone microphone is used. Check logs for the actual route.",
         checked = state.glassesWake,
         enabled = state.offlineWake && !state.running && !state.wakeStandby,
         onChange = { Engine.setGlassesWake(it) },
