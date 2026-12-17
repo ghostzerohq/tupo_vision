@@ -107,6 +107,7 @@ data class UiState(
     val standbyAudio: String = "",
     /** Whether the user has granted the access needed to watch other apps' media sessions. */
     val mediaAccess: Boolean = false,
+    val legacyMediaControls: Boolean = false,
     val mediaActionStatus: String = "",
     val triggerPackage: String = MediaWatch.DEFAULT_TRIGGER,
     val log: List<String> = emptyList(),
@@ -220,7 +221,9 @@ object Engine {
           chatBargeIn = prefs.getBoolean("chat_barge_in", false),
           searchableMemory = prefs.getBoolean("searchable_memory", false),
           persistentMemory = prefs.getBoolean("persistent_memory", false),
-          wakeStandbyPreferred = prefs.getBoolean("wake_standby_preferred", false),
+          // Require a fresh opt-in after upgrading from the always-listening builds.
+          wakeStandbyPreferred = prefs.getBoolean("freya_legacy_wake_opt_in", false),
+          legacyMediaControls = prefs.getBoolean("freya_legacy_media_opt_in", false),
           offlineWake = prefs.getBoolean("offline_wake", true),
           glassesWake = prefs.getBoolean("glasses_wake", false),
           triggerPackage =
@@ -285,7 +288,7 @@ object Engine {
   }
 
   private fun rememberWakeStandby(value: Boolean) {
-    prefs().edit().putBoolean("wake_standby_preferred", value).apply()
+    prefs().edit().putBoolean("freya_legacy_wake_opt_in", value).apply()
     update { it.copy(wakeStandbyPreferred = value) }
   }
 
@@ -710,7 +713,24 @@ object Engine {
    * Must be switched on from the screen: the background service has to start while the app is
    * visible to be allowed to use the microphone later, when a gesture starts the conversation.
    */
+  fun legacyMediaEnabled(): Boolean = _state.value.legacyMediaControls
+
+  fun setLegacyMediaControls(value: Boolean) {
+    if (_state.value.running || _state.value.wakeStandby) return
+    if (!value) {
+      MediaActionService.cancelPending()
+      if (_state.value.standby) setStandby(false)
+    }
+    prefs().edit().putBoolean("freya_legacy_media_opt_in", value).apply()
+    update { it.copy(legacyMediaControls = value) }
+    log(if (value) "Legacy media controls enabled" else "Media controls delegated to Meta")
+  }
+
   fun setStandby(value: Boolean) {
+    if (value && !legacyMediaEnabled()) {
+      fail("Music-based standby requires Legacy media controls")
+      return
+    }
     if (value == _state.value.standby) return
     if (value && _state.value.wakeStandby) {
       fail("Turn off voice wake standby before enabling gesture standby")

@@ -402,17 +402,26 @@ private fun ChatGptSection(state: UiState, onSignIn: () -> Unit) {
 private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
   val context = LocalContext.current
   Section("Settings") {
+    Text("Freya companion mode", style = MaterialTheme.typography.titleMedium)
+    Text("Start conversation on demand. Meta handles music and everyday glasses controls. Freya keeps camera, memory and custom phone tasks. Experimental wake listening and legacy media controls are optional.", style = MaterialTheme.typography.bodySmall)
     Text("Phone voice commands", style = MaterialTheme.typography.titleMedium)
     Text(
-        "Open Spotify and play Enter Sandman. Open YouTube and search for PS5 jailbreak. " +
-            "Open Google Maps and navigate to a destination. Search Spotify for Metallica. " +
-            "Play Enter Sandman on Spotify. " +
-            "Search YouTube for a topic. Watch a title on YouTube. Search Netflix for a show. " +
+        "Open YouTube and search for PS5 jailbreak. Open Settings. " +
+            "Open Google Maps and navigate to a destination. " +
+            "Search YouTube for a topic. Search Netflix for a show. " +
             "Search Twitch for a game. Search Google Maps for coffee. Navigate to a destination. " +
             "Search Chrome for a topic. Search Gmail or Calendar if the installed app supports it. " +
             "Playback and some searches depend on the target app; a search or browser may open instead.",
         style = MaterialTheme.typography.bodySmall,
     )
+    SettingSwitch(
+        title = "Legacy media controls (optional)",
+        subtitle = "Off by default. Enable only if you want Freya to control playback instead of Meta. Music-based gesture standby also requires this option.",
+        checked = state.legacyMediaControls,
+        enabled = !state.running && !state.wakeStandby,
+        onChange = { Engine.setLegacyMediaControls(it) },
+    )
+    if (state.legacyMediaControls) {
     Text("Media automation (experimental, optional)", style = MaterialTheme.typography.titleMedium)
     Text(
         "Enable Tupo Vision Media Control separately in Accessibility to let explicit Spotify and " +
@@ -424,6 +433,7 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         style = MaterialTheme.typography.bodySmall,
     )
     if (state.mediaActionStatus.isNotBlank()) Text("Media status: " + state.mediaActionStatus)
+    }
     Text("Hands-free app launching (optional)", style = MaterialTheme.typography.titleMedium)
     Text(
         "Enable the Tupo Vision Hands-free Launch accessibility service to try opening supported apps " +
@@ -440,7 +450,7 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         style = MaterialTheme.typography.bodySmall,
     )
     SettingSwitch(
-        title = "Standby (experimental)",
+        title = "Music-trigger standby (legacy experimental)",
         subtitle =
             "Start and stop from the glasses. In Meta AI, assign Tap and hold to Music. " +
                 "When the music app starts while the phone is locked or its screen is off, " +
@@ -449,10 +459,10 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
                 "left alone. Switch on with the glasses on." +
                 if (state.standbyAudio.isNotEmpty()) "\nFollowing: ${state.standbyAudio}" else "",
         checked = state.standby,
-        enabled = true,
+        enabled = state.legacyMediaControls,
         onChange = { Engine.setStandby(it) },
     )
-    if (!state.mediaAccess) {
+    if (state.legacyMediaControls && !state.mediaAccess) {
       OutlinedButton(onClick = onNotificationAccess) { Text("Grant notification access") }
       Text(
           "Android only lets an app see which music app is playing with this access. Tupo " +
@@ -467,12 +477,12 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         label = { Text("Standby music app (package)") },
         supportingText = { Text("Spotify is com.spotify.music. Change with standby off.") },
         singleLine = true,
-        enabled = !state.standby,
+        enabled = state.legacyMediaControls && !state.standby,
         modifier = Modifier.fillMaxWidth(),
     )
     SettingSwitch(
         title = "Voice wake standby (experimental)",
-        subtitle = "Enable with the glasses on. Your choice is saved and automatically restored when you reopen the app with the glasses connected. Say Hey Freya, next song (or another supported media command) directly, or say Hey Freya alone and wait for the conversation to connect before asking questions. Say Go to sleep or End call to return to standby. Stop or turn this switch off to disable auto-restore. Continuous offline wake is English-only; select the input below before enabling standby. The glasses route is experimental and may fall back to the phone. Check the log for the actual input." +
+        subtitle = "Off by default, including after upgrading from v0.1.24. Enable only if you want experimental continuous listening. Your new choice is saved and automatically restored when you reopen the app with the glasses connected. Say Hey Freya alone and wait for the conversation to connect before asking questions. Say Go to sleep or End call to return to standby. Stop or turn this switch off to disable auto-restore. Continuous offline wake is English-only; select the input below before enabling standby. The glasses route is experimental and may fall back to the phone. Check the log for the actual input." +
             when {
               state.wakeStandby && state.wakeReady -> "\nArmed — " + state.wakeInput
               state.wakeStandby -> "\nPreparing microphone / listening session"

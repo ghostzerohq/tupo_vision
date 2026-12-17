@@ -19,6 +19,7 @@ internal object PhoneActions {
   private const val CHANNEL = "phone_actions"
   private const val NOTICE = 7312
   var activityVisible = false
+  private const val DELEGATE_MEDIA = "Use your Meta assistant for music or playback. Freya media controls are off."
 
   private val youtubePackages = listOf("app.morphe.android.youtube", "com.google.android.youtube")
 
@@ -75,12 +76,13 @@ internal object PhoneActions {
       Uri.parse(base).buildUpon().appendQueryParameter(parameter, query).build()
 
   private fun search(context: Context, app: String, raw: String, play: Boolean = false): String {
+    if (!Engine.legacyMediaEnabled() && (play || app == "spotify" || app == "youtube music")) return DELEGATE_MEDIA
     val query = raw.trim().take(500)
     if (query.isBlank()) return "What should I search for?"
     val packages = packagesFor(app)
     val pm = context.packageManager
     val uiPackage = packages.firstOrNull { it in MediaActionService.allowed && pm.getLaunchIntentForPackage(it) != null }
-    if (uiPackage != null && MediaActionService.request(uiPackage, query, play)) {
+    if (Engine.legacyMediaEnabled() && uiPackage != null && MediaActionService.request(uiPackage, query, play)) {
       return if (play) "I'll search and try to start matching playback." else "I'll enter the search for you."
     }
     if (play && app !in setOf("spotify", "youtube music", "youtube", "youtube morphe", "netflix", "twitch")) {
@@ -140,6 +142,7 @@ internal object PhoneActions {
   }
 
   private fun openTwitchChannel(context: Context, name: String): String {
+    if (!Engine.legacyMediaEnabled()) return DELEGATE_MEDIA
     val uri = Uri.parse("https://www.twitch.tv/" + name.lowercase(Locale.ROOT))
     return launch(context, Intent(Intent.ACTION_VIEW, uri).setPackage("tv.twitch.android.app"),
         Intent(Intent.ACTION_VIEW, uri), "Twitch channel")
@@ -178,6 +181,7 @@ internal object PhoneActions {
   fun handle(context: Context, speech: String): String? {
     val command = cleanCommand(speech)
     MediaActionService.cancelPending()
+    if (!Engine.legacyMediaEnabled() && MediaCommands.recognizes(command)) return DELEGATE_MEDIA
     MediaCommands.handle(context, command)?.let { return it }
     combined.matchEntire(command)?.let {
       val app = normalizeApp(it.groupValues[1])
@@ -218,6 +222,7 @@ internal object PhoneActions {
     val target = openApp.matchEntire(command)?.groupValues?.get(1)?.trim()
         ?.lowercase(Locale.ROOT)?.replace(Regex("""\s+"""), " ") ?: return null
     val normalized = normalizeApp(target)
+    if (!Engine.legacyMediaEnabled() && normalized in setOf("spotify", "youtube music")) return DELEGATE_MEDIA
     if (normalized == "youtube" || normalized == "youtube morphe") {
       val packages = if (normalized == "youtube morphe") listOf(youtubePackages.first()) else youtubePackages
       val intent = packages.firstNotNullOfOrNull { context.packageManager.getLaunchIntentForPackage(it) }
