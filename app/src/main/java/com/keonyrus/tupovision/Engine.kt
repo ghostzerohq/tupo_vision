@@ -181,6 +181,8 @@ object Engine {
   private var glassesWakeFailed = false
   private var glassesWakeRetried = false
   private var wakeJob: Job? = null
+  private var wakeMediaJob: Job? = null
+  private var wakeMediaGraceUntil = 0L
   private var wakeErrors = 0
   private var mediaSafeWake = false
   private var wakeUsesPhoneMic = false
@@ -800,6 +802,7 @@ object Engine {
   fun setWakeStandby(value: Boolean, remember: Boolean = true) {
     if (!value && remember) {
       wakeRestorePending = false
+      wakeMediaGraceUntil = 0L
       rememberWakeStandby(false)
     }
     if (value == _state.value.wakeStandby) return
@@ -850,6 +853,8 @@ object Engine {
   }
 
   private fun stopWakeListener() {
+    wakeMediaJob?.cancel()
+    wakeMediaJob = null
     wakeJob?.cancel()
     wakeJob = null
     wakeStt?.destroy()
@@ -875,11 +880,37 @@ object Engine {
     fail(reason)
   }
 
+  private fun mediaProtectsWake(): Boolean =
+      SystemClock.elapsedRealtime() < wakeMediaGraceUntil || MediaCommands.musicActive(app)
+
+  // Recheck only while the explicitly armed offline listener is active. Do not
+  // reopen a foreground service or rearm after the user turns standby off.
+  private fun watchWakeMediaRoute() {
+    wakeMediaJob?.cancel()
+    wakeMediaJob = scope.launch {
+      var changed = 0
+      while (_state.value.wakeStandby && !_state.value.running && !_state.value.textBusy) {
+        delay(1500)
+        val s = _state.value
+        if (!s.wakeStandby || s.running || s.textBusy || s.cameraPermissionPending) break
+        if (!s.glassesWake || glassesWakeFailed || offlineWakeFailed || continuousWake == null) break
+        val wantPhone = mediaProtectsWake()
+        if (wantPhone == wakeUsesPhoneMic) {
+          changed = 0
+        } else if (++changed >= 2) {
+          log(if (wantPhone) "Media active: switching wake to phone microphone" else "Media idle: restoring glasses wake microphone")
+          beginWakeListening()
+          break
+        }
+      }
+    }
+  }
+
   private fun beginWakeListening() {
     stopWakeListener()
     wakeJob = scope.launch {
       delay(300)
-      if (!_state.value.wakeStandby || _state.value.running || _state.value.cameraPermissionPending) return@launch
+      if (!_state.value.wakeStandby || _state.value.running || _state.value.textBusy || _state.value.cameraPermissionPending) return@launch
       if (!awaitWakeRelease()) {
         wakeStandbyFailed("Previous wake microphone did not release. Toggle standby to retry.")
         return@launch
@@ -890,7 +921,9 @@ object Engine {
       AudioRouter.disable(app)
       val s = _state.value
       if (s.offlineWake && s.language.startsWith("en", ignoreCase = true) && !offlineWakeFailed) {
-        var useGlasses = s.glassesWake && !glassesWakeFailed
+        val mediaProtected = mediaProtectsWake()
+        var useGlasses = s.glassesWake && !glassesWakeFailed && !mediaProtected
+        if (s.glassesWake && mediaProtected) log("Media-safe wake: using phone microphone to preserve playback audio")
         if (useGlasses) {
           log("Wake standby: requesting Bluetooth communication route")
           if (!AudioRouter.enable(app, preferGlasses = true)) {
@@ -938,6 +971,7 @@ object Engine {
               }
             })
         continuousWake?.start()
+        watchWakeMediaRoute()
         return@launch
       }
       if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(app)) {
@@ -999,7 +1033,6 @@ object Engine {
         if (!MediaCommands.musicActive(app)) MediaWatch.beep(starting = true)
         start()
       } else if (PhoneActions.youtubePlayback(command) != null) {
-        setWakeStandby(false)
         dispatchYoutube(command)
       } else if (PhoneActions.needsAudioHandoff(command)) {
         // Explicit local commands do not need a camera session, model or call audio.
@@ -1317,7 +1350,7 @@ object Engine {
     if (_state.value.running && sessionStarted && streaming && !voiceActive) startVoice()
   }
 
-  private fun shutdown(rearmWake: Boolean = false) {
+  private fun shutdown(rearmWake: Boolean = false, restartWake: Boolean = true) {
     MediaActionService.cancelPending()
     val keepWake = rearmWake && _state.value.wakeStandby
     startupJob?.cancel()
@@ -1375,7 +1408,7 @@ object Engine {
       wakeErrors = 0
       glassesWakeFailed = false
       glassesWakeRetried = false
-      beginWakeListening()
+      if (restartWake) beginWakeListening()
     }
   }
 
@@ -1663,8 +1696,9 @@ object Engine {
       return
     }
     if (PhoneActions.youtubePlayback(heard) != null) {
-      setWakeStandby(false)
-      shutdown()
+      // Keep the opted-in foreground service alive, but release call audio
+      // and postpone the next listener until the video launch has completed.
+      shutdown(rearmWake = _state.value.wakeStandby, restartWake = false)
       dispatchYoutube(heard)
       return
     }
@@ -1716,9 +1750,10 @@ object Engine {
     textJob = null
     job?.cancel()
     update { it.copy(textBusy = false) }
+    if (job != null && _state.value.wakeStandby && !_state.value.running) resumeWakeAfterMedia()
   }
 
-  private fun beginText(question: String, chat: Boolean, work: suspend () -> String): Boolean {
+  private fun beginText(question: String, chat: Boolean, rearmWakeAfter: Boolean = false, work: suspend () -> String): Boolean {
     if (_state.value.textBusy || _state.value.running) return false
     MediaActionService.cancelPending()
     update { it.copy(textBusy = true, question = question, answer = "", partial = "", latencyMs = null, error = null, frame = null) }
@@ -1739,6 +1774,7 @@ object Engine {
         if (textJob === coroutineContext[Job]) {
           textJob = null
           update { it.copy(textBusy = false) }
+          if (rearmWakeAfter) resumeWakeAfterMedia()
         }
       }
     }
@@ -1747,9 +1783,28 @@ object Engine {
     return true
   }
 
+  private fun resumeWakeAfterMedia() {
+    val s = _state.value
+    if (!s.wakeStandby || s.running || s.textBusy || s.cameraPermissionPending || !serviceStarted) return
+    // The player may take several seconds to report playback. Keep SCO released
+    // during that window, then monitor actual playback to restore glasses input.
+    wakeMediaGraceUntil = SystemClock.elapsedRealtime() + 8000L
+    log("Returning to voice wake standby after media handoff")
+    beginWakeListening()
+  }
+
   private fun dispatchYoutube(question: String) {
     val request = PhoneActions.youtubePlayback(question) ?: return
-    beginText(question, false) { PhoneActions.playYoutube(app, request) }
+    if (_state.value.textBusy || _state.value.running) return
+    val rearm = _state.value.wakeStandby
+    stopWakeListener()
+    AudioRouter.disable(app)
+    log("YouTube handoff: releasing wake audio without clearing standby preference")
+    val started = beginText(question, false, rearmWakeAfter = rearm) {
+      if (!awaitWakeRelease()) "Wake microphone did not release. Try again."
+      else PhoneActions.playYoutube(app, request)
+    }
+    if (!started && rearm) resumeWakeAfterMedia()
   }
 
   fun submitText(value: String): Boolean {
