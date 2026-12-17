@@ -186,7 +186,7 @@ class MediaActionService : AccessibilityService() {
     val cls = n.className?.toString().orEmpty().lowercase(Locale.ROOT)
     if (cls.contains("button") || cls.contains("switch") || cls.contains("checkbox")) return false
     val identity = id(n).substringAfterLast('/')
-    val raw = listOf(n.text.orEmpty().toString(), n.contentDescription.orEmpty().toString()).joinToString(" ")
+    val raw = listOf(n.text?.toString().orEmpty(), n.contentDescription?.toString().orEmpty()).joinToString(" ")
     if (blockedVideoControl.containsMatchIn(raw) ||
         blockedVideoControl.containsMatchIn(identity.replace('_', ' '))) return false
     if (!matching(raw,query) || !videoDuration.containsMatchIn(raw) ||
