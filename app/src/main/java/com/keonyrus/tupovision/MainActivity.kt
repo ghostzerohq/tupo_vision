@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
@@ -184,6 +185,7 @@ private fun Screen(
       modifier =
           Modifier.fillMaxSize()
               .safeDrawingPadding()
+              .imePadding()
               .verticalScroll(rememberScrollState())
               .padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -201,6 +203,7 @@ private fun Screen(
     }
 
     ConversationSection(state, onStart)
+    TextChatSection(state)
     GlassesSection(state, onGrantPermissions, onInstallMetaAi, onRegister, onUnregister, onCameraAccess)
     AssistantSection(state)
     if (!state.liveMode) ChatGptSection(state, onSignIn)
@@ -216,7 +219,7 @@ private fun ConversationSection(state: UiState, onStart: () -> Unit) {
   Section("Conversation") {
     Button(
         onClick = { if (state.running) Engine.stop() else onStart() },
-        enabled = !state.cameraPermissionPending && (state.running || ready),
+        enabled = !state.textBusy && !state.cameraPermissionPending && (state.running || ready),
         modifier = Modifier.fillMaxWidth().height(56.dp),
     ) {
       Text(if (state.running) "Stop" else "Start conversation")
@@ -228,12 +231,13 @@ private fun ConversationSection(state: UiState, onStart: () -> Unit) {
           style = MaterialTheme.typography.bodySmall,
       )
     }
-    Text(state.phase.label, style = MaterialTheme.typography.titleMedium, color = Accent)
+    Text(if (state.textBusy) "Working on text or video request…" else state.phase.label, style = MaterialTheme.typography.titleMedium, color = Accent)
     if (state.partial.isNotEmpty()) Text("… ${state.partial}")
     if (state.question.isNotEmpty()) Text("You: ${state.question}")
     if (state.answer.isNotEmpty()) {
       Text((if (state.liveMode) "Gemini: " else "GPT: ") + state.answer)
     }
+    if (state.textBusy) OutlinedButton(onClick = { Engine.cancelText() }) { Text("Cancel request") }
     val latency = state.latencyMs
     if (latency != null) {
       Text(
@@ -264,6 +268,33 @@ private fun ConversationSection(state: UiState, onStart: () -> Unit) {
           "One tap on the temple of the glasses pauses, a second tap resumes.",
           style = MaterialTheme.typography.bodySmall,
       )
+    }
+  }
+}
+
+@Composable
+private fun TextChatSection(state: UiState) {
+  var draft by remember { mutableStateOf("") }
+  val ready = state.signedIn && !state.liveMode && !state.running && !state.textBusy &&
+      !state.wakeStandby && !state.standby && !state.cameraPermissionPending
+  Section("Text chat") {
+    Text("Type without using the glasses or microphone. Uses ChatGPT mode and the same conversation memory. Stop voice or standby first.", style = MaterialTheme.typography.bodySmall)
+    if (state.textTranscript.isNotEmpty()) {
+      Text("Recent typed exchanges", style = MaterialTheme.typography.titleSmall)
+      state.textTranscript.takeLast(6).forEach { turn ->
+        Text("You: " + turn.question)
+        Text("Freya: " + turn.answer)
+      }
+    }
+    OutlinedTextField(value = draft, onValueChange = { draft = it.take(4000) },
+        label = { Text("Message Freya") }, modifier = Modifier.fillMaxWidth(),
+        minLines = 2, maxLines = 5, enabled = ready)
+    Button(onClick = { if (Engine.submitText(draft)) draft = "" },
+        enabled = ready && draft.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Send") }
+    if (!ready && !state.textBusy) Text("Sign in to ChatGPT and stop voice or standby to type.", style = MaterialTheme.typography.bodySmall)
+    if (state.textBusy) {
+      Text(state.answer.ifBlank { "Working…" })
+      TextButton(onClick = { Engine.cancelText() }) { Text("Cancel") }
     }
   }
 }
@@ -404,7 +435,22 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
   Section("Settings") {
     Text("Freya companion mode", style = MaterialTheme.typography.titleMedium)
     Text("Start conversation on demand. Meta handles music and everyday glasses controls. Freya keeps camera, memory and custom phone tasks. Experimental wake listening and legacy media controls are optional.", style = MaterialTheme.typography.bodySmall)
-    Text("Phone voice commands", style = MaterialTheme.typography.titleMedium)
+    Text("YouTube direct playback", style = MaterialTheme.typography.titleMedium)
+    Text("Paste a YouTube watch link into text chat, or say Play [topic] on YouTube. Topic lookup uses the optional YouTube Data API key; without it, Freya opens results without clicking. The search query goes to Google, and the key is encrypted on this phone. No Accessibility media control is needed.", style = MaterialTheme.typography.bodySmall)
+    if (state.youtubeKeySet) {
+      Text("YouTube search key saved")
+      TextButton(onClick = { Engine.clearYoutubeKey() }, enabled = !state.running && !state.textBusy) { Text("Delete YouTube key") }
+    } else {
+      var youtubeKey by remember { mutableStateOf("") }
+      OutlinedTextField(value = youtubeKey, onValueChange = { youtubeKey = it.take(256) },
+          label = { Text("YouTube Data API key (optional)") }, singleLine = true,
+          visualTransformation = PasswordVisualTransformation(),
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+          modifier = Modifier.fillMaxWidth(), enabled = !state.running && !state.textBusy)
+      OutlinedButton(onClick = { Engine.setYoutubeKey(youtubeKey); youtubeKey = "" },
+          enabled = youtubeKey.isNotBlank() && !state.running && !state.textBusy) { Text("Save YouTube key") }
+    }
+    Text("Phone voice and text commands", style = MaterialTheme.typography.titleMedium)
     Text(
         "Open YouTube and search for PS5 jailbreak. Open Settings. " +
             "Open Google Maps and navigate to a destination. " +
@@ -424,8 +470,8 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
     if (state.legacyMediaControls) {
     Text("Media automation (experimental, optional)", style = MaterialTheme.typography.titleMedium)
     Text(
-        "Enable Tupo Vision Media Control separately in Accessibility to let explicit Spotify and " +
-            "YouTube commands inspect visible search controls, enter a query, and try to select a matching " +
+        "Enable Tupo Vision Media Control separately in Accessibility to let explicit Spotify " +
+            "commands inspect visible search controls, enter a query, and try to select a matching " +
             "result while the phone is awake and unlocked. Screen content stays on-device; no gestures, " +
             "password fields, or other apps. Turn the service off at any time. Optional notification access " +
             "enables media-session verification and pause, resume, next and previous commands. " +

@@ -21,7 +21,8 @@ class MediaActionService : AccessibilityService() {
     internal val allowed = setOf("app.morphe.android.youtube", "com.google.android.youtube", "com.spotify.music")
     internal fun request(pkg: String, query: String, play: Boolean): Boolean {
       val s = connected ?: return false
-      if (pkg !in allowed || !s.unlocked()) return false
+      // YouTube now uses direct video links, never Accessibility clicks.
+      if (pkg != "com.spotify.music" || !s.unlocked()) return false
       val youtube = pkg != "com.spotify.music"
       // Only strip generic wrappers when a video search was explicitly requested.
       val term = if (youtube && play) query.trim()
