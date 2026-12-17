@@ -28,8 +28,8 @@ internal object MediaCommands {
   private val volumeUp = setOf("volume up", "turn up the volume", "increase volume", "turn the volume up")
   private val volumeDown = setOf("volume down", "turn down the volume", "decrease volume", "turn the volume down")
   private fun actionFor(phrase: String): String? = when (phrase) {
-    "pause", "pause music", "pause playback", "pause the music", "pause video" -> "pause"
-    "resume", "resume music", "resume the music", "resume playback", "play music", "resume video" -> "play"
+    "pause", "pause music", "pause playback", "pause the music", "pause video", "pause song", "pause the song", "stop music", "stop the music", "stop song", "stop the song", "turn off the music", "turn off music", "pause spotify", "stop spotify" -> "pause"
+    "resume", "resume music", "resume the music", "resume playback", "play music", "resume video", "resume spotify", "play spotify", "continue spotify", "continue music", "continue the music", "play the music" -> "play"
     "next track", "next song", "skip track", "skip song", "skip this song", "skip the song", "change the song", "change song", "play the next song" -> "next"
     "previous track", "previous song", "go back a song", "play the previous song" -> "previous"
     else -> null
@@ -66,7 +66,7 @@ internal object MediaCommands {
     }
     val action = actionFor(phrase) ?: return null
     if (!MediaWatch.hasAccess(context)) return "Enable Tupo Vision notification access for media controls."
-    val sessions = sessions(context)
+    val sessions = sessions(context).filter { !phrase.endsWith("spotify") || it.packageName == "com.spotify.music" }
     val playing = sessions.filter { it.playbackState?.state == PlaybackState.STATE_PLAYING }
     val c = when {
       playing.size == 1 -> playing.first()

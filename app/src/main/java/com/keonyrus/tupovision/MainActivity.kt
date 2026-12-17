@@ -453,7 +453,7 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
     )
     SettingSwitch(
         title = "Voice wake standby (experimental)",
-        subtitle = "Enable with the glasses on. Your choice is saved and automatically restored when you reopen the app with the glasses connected. Say Hey Freya, next song (or another supported media command) directly, or say Hey Freya alone and wait for the conversation to connect before asking questions. Say Go to sleep or End call to return to standby. Stop or turn this switch off to disable auto-restore. This experiment uses the phone microphone and on-device recognition for standby, leaving Bluetooth music routing alone. Wake detection with the phone in a pocket may be less reliable." +
+        subtitle = "Enable with the glasses on. Your choice is saved and automatically restored when you reopen the app with the glasses connected. Say Hey Freya, next song (or another supported media command) directly, or say Hey Freya alone and wait for the conversation to connect before asking questions. Say Go to sleep or End call to return to standby. Stop or turn this switch off to disable auto-restore. Continuous offline wake is English-only; select the input below before enabling standby. The glasses route is experimental and may fall back to the phone. Check the log for the actual input." +
             when {
               state.wakeStandby -> "\nArmed"
               state.wakeStandbyPreferred -> "\nSaved — not listening; reopen with glasses connected or toggle off and on to retry."
@@ -462,6 +462,20 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         checked = state.wakeStandbyPreferred,
         enabled = state.wakeStandbyPreferred || (!state.running && !state.liveMode && !state.standby),
         onChange = { Engine.setWakeStandby(it) },
+    )
+    SettingSwitch(
+        title = "Continuous offline wake (experimental)",
+        subtitle = "Local streaming speech recognition in English without repeated Android listening sessions. Turn off to use the previous listener.",
+        checked = state.offlineWake,
+        enabled = !state.running && !state.wakeStandby,
+        onChange = { Engine.setOfflineWake(it) },
+    )
+    SettingSwitch(
+        title = "Glasses wake microphone (experimental)",
+        subtitle = "Try the Bluetooth microphone without forcing call audio. If Android cannot route it, the phone microphone is used. Check logs for the actual route.",
+        checked = state.glassesWake,
+        enabled = state.offlineWake && !state.running && !state.wakeStandby,
+        onChange = { Engine.setGlassesWake(it) },
     )
     SettingSwitch(
         title = "Glasses microphone",

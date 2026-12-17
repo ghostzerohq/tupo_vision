@@ -98,6 +98,8 @@ data class UiState(
     val standby: Boolean = false,
     val wakeStandby: Boolean = false,
     val wakeStandbyPreferred: Boolean = false,
+    val offlineWake: Boolean = true,
+    val glassesWake: Boolean = false,
     val standbyAudio: String = "",
     /** Whether the user has granted the access needed to watch other apps' media sessions. */
     val mediaAccess: Boolean = false,
@@ -163,6 +165,9 @@ object Engine {
   private var turnJob: Job? = null
   private var errorStreak = 0
   private var wakeStt: Stt? = null
+  private var continuousWake: ContinuousWake? = null
+  private var offlineWakeFailed = false
+  private var glassesWakeFailed = false
   private var wakeJob: Job? = null
   private var wakeErrors = 0
   private var mediaSafeWake = false
@@ -210,6 +215,8 @@ object Engine {
           searchableMemory = prefs.getBoolean("searchable_memory", false),
           persistentMemory = prefs.getBoolean("persistent_memory", false),
           wakeStandbyPreferred = prefs.getBoolean("wake_standby_preferred", false),
+          offlineWake = prefs.getBoolean("offline_wake", true),
+          glassesWake = prefs.getBoolean("glasses_wake", false),
           triggerPackage =
               prefs.getString("trigger_package", null) ?: MediaWatch.DEFAULT_TRIGGER,
       )
@@ -742,6 +749,18 @@ object Engine {
   }
 
   /** Arm from the visible screen only; never restart from the background after a process kill. */
+  fun setOfflineWake(value: Boolean) {
+    if (_state.value.wakeStandby || _state.value.running) return
+    prefs().edit().putBoolean("offline_wake", value).apply()
+    update { it.copy(offlineWake = value) }
+  }
+
+  fun setGlassesWake(value: Boolean) {
+    if (_state.value.wakeStandby || _state.value.running) return
+    prefs().edit().putBoolean("glasses_wake", value).apply()
+    update { it.copy(glassesWake = value) }
+  }
+
   fun setWakeStandby(value: Boolean, remember: Boolean = true) {
     if (!value && remember) {
       wakeRestorePending = false
@@ -772,7 +791,8 @@ object Engine {
       fail("Stop the conversation, enable the glasses microphone, sign in to ChatGPT and turn off gesture standby first")
       return
     }
-    if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(app)) {
+    if ((!settings.offlineWake || !settings.language.startsWith("en", ignoreCase = true)) &&
+        !SpeechRecognizer.isOnDeviceRecognitionAvailable(app)) {
       fail("On-device speech recognition is unavailable. Voice wake standby was not enabled.")
       return
     }
@@ -784,6 +804,8 @@ object Engine {
       return
     }
     wakeErrors = 0
+    offlineWakeFailed = false
+    glassesWakeFailed = false
     wakeRestorePending = false
     if (remember) rememberWakeStandby(true)
     update { it.copy(wakeStandby = true, error = null) }
@@ -795,6 +817,8 @@ object Engine {
     wakeJob = null
     wakeStt?.destroy()
     wakeStt = null
+    continuousWake?.stop()
+    continuousWake = null
   }
 
   private fun wakeStandbyFailed(reason: String) {
@@ -812,9 +836,37 @@ object Engine {
       // The glasses microphone needs the communication route; use the phone for wake only.
       wakeUsesPhoneMic = true
       AudioRouter.disable(app)
-      log("Seamless audio experiment: phone microphone for wake standby; no Bluetooth call audio")
+      log("Wake standby: releasing explicit Bluetooth call route")
       if (!_state.value.wakeStandby || _state.value.running) {
         if (!_state.value.running) AudioRouter.disable(app)
+        return@launch
+      }
+      val s = _state.value
+      if (s.offlineWake && s.language.startsWith("en", ignoreCase = true) && !offlineWakeFailed) {
+        val useGlasses = s.glassesWake && !glassesWakeFailed
+        wakeUsesPhoneMic = !useGlasses
+        log("Starting continuous offline wake; requested input: " + if (useGlasses) "Bluetooth glasses" else "phone")
+        continuousWake = ContinuousWake(app, useGlasses,
+            onReady = { route -> log(route) },
+            onWake = { text -> if (_state.value.wakeStandby && !_state.value.running) wakeCallbacks.onFinal(text) },
+            onError = { reason ->
+              if (_state.value.wakeStandby && !_state.value.running) {
+                log("Continuous wake error: $reason")
+                if (useGlasses) {
+                  glassesWakeFailed = true
+                  log("Glasses input unavailable; retrying continuous wake with phone microphone")
+                } else {
+                  offlineWakeFailed = true
+                  log("Continuous wake unavailable; falling back to Android on-device recognition")
+                }
+                beginWakeListening()
+              }
+            })
+        continuousWake?.start()
+        return@launch
+      }
+      if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(app)) {
+        wakeStandbyFailed("No on-device wake recognizer is available")
         return@launch
       }
       val recognizer = Stt(app, wakeCallbacks, onDevice = true)
@@ -856,14 +908,11 @@ object Engine {
     override fun onFinal(text: String) {
       if (!_state.value.wakeStandby || _state.value.running) return
       wakeErrors = 0
-      val wakePrefix = Regex("""^hey\s+(?:freya|freyja|freia|fraya|freja|freyah|frey\s+a|frey\s+uh)\b[\s,.:!?-]*""", RegexOption.IGNORE_CASE)
-      val heard = text.trim()
-      val prefix = wakePrefix.find(heard)
-      if (prefix == null) {
-        retryWake(250)
+      val command = WakePhrase.command(text)
+      if (command == null) {
+        retryWake(150)
         return
       }
-      val command = heard.substring(prefix.range.last + 1).trim()
       if (command.isBlank()) {
         log("Voice wake phrase accepted")
         if (!MediaCommands.musicActive(app)) MediaWatch.beep(starting = true)
@@ -887,13 +936,13 @@ object Engine {
     override fun onError(code: Int) {
       if (!_state.value.wakeStandby || _state.value.running) return
       when (code) {
-        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> retryWake(if (wakeUsesPhoneMic) 1000 else 400)
+        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> retryWake(150)
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
           wakeStandbyFailed("Microphone permission lost. Voice wake standby stopped.")
         else -> {
           wakeErrors += 1
           if (wakeErrors >= 5) wakeStandbyFailed("On-device recognition unavailable (error $code). Check offline speech language support.")
-          else retryWake(1200)
+          else retryWake(if (code == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 500 else 700)
         }
       }
     }

@@ -157,7 +157,7 @@ internal object PhoneActions {
   }
 
   private fun cleanCommand(speech: String): String =
-      speech.trim().replaceFirst(prefix, "").trim().trimEnd('.', '!', '?').trim()
+      (WakePhrase.command(speech) ?: speech.trim().replaceFirst(prefix, "")).trim().trimEnd('.', '!', '?').trim()
 
   /** Commands that need the call-audio route released before execution. */
   fun needsAudioHandoff(speech: String): Boolean {

@@ -1,4 +1,7 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.File
+import java.net.URI
+import java.security.MessageDigest
 
 plugins {
   alias(libs.plugins.android.application)
@@ -69,6 +72,43 @@ dependencies {
   implementation(libs.androidx.browser)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.okhttp)
+  implementation("net.java.dev.jna:jna:5.18.1@aar")
+  implementation("com.alphacephei:vosk-android:0.3.75@aar")
   implementation(libs.mwdat.core)
   implementation(libs.mwdat.camera)
 }
+
+
+// Bundle the official, versioned English model. Fail closed on a changed archive.
+val wakeAssets = layout.buildDirectory.dir("generated/freyaWakeAssets")
+val prepareWakeModel = tasks.register("prepareWakeModel") {
+  val archive = wakeAssets.map { it.file("vosk-model-small-en-us-0.15.zip") }
+  outputs.file(archive)
+  doLast {
+    val target = archive.get().asFile
+    target.parentFile.mkdirs()
+    val temp = File(target.parentFile, "wake-model.part")
+    try {
+      val connection = URI("https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip").toURL().openConnection()
+      connection.connectTimeout = 30000
+      connection.readTimeout = 60000
+      connection.getInputStream().use { input -> temp.outputStream().use { input.copyTo(it) } }
+      val digest = MessageDigest.getInstance("SHA-256")
+      temp.inputStream().use { input ->
+        val buffer = ByteArray(65536)
+        while (true) {
+          val count = input.read(buffer)
+          if (count < 0) break
+          digest.update(buffer, 0, count)
+        }
+      }
+      val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+      check(hash == "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498") {
+        "Unexpected offline wake model checksum: $hash"
+      }
+      check(temp.renameTo(target)) { "Could not stage offline wake model" }
+    } finally { temp.delete() }
+  }
+}
+android.sourceSets.getByName("main").assets.srcDir(wakeAssets)
+tasks.named("preBuild").configure { dependsOn(prepareWakeModel) }
