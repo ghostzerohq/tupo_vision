@@ -76,13 +76,17 @@ internal object PhoneActions {
       Uri.parse(base).buildUpon().appendQueryParameter(parameter, query).build()
 
   private fun search(context: Context, app: String, raw: String, play: Boolean = false): String {
-    if (!Engine.legacyMediaEnabled() && (play || app == "spotify" || app == "youtube music")) return DELEGATE_MEDIA
+    // Explicit YouTube video playback is independent of legacy music controls.
+    val youtubeVideo = app == "youtube" || app == "youtube morphe"
+    if (!Engine.legacyMediaEnabled() && !youtubeVideo && (play || app == "spotify" || app == "youtube music")) return DELEGATE_MEDIA
     val query = raw.trim().take(500)
     if (query.isBlank()) return "What should I search for?"
     val packages = packagesFor(app)
     val pm = context.packageManager
     val uiPackage = packages.firstOrNull { it in MediaActionService.allowed && pm.getLaunchIntentForPackage(it) != null }
-    if (Engine.legacyMediaEnabled() && uiPackage != null && MediaActionService.request(uiPackage, query, play)) {
+    // Preserve the existing direct-link search when legacy controls are off;
+    // only an explicit video playback request opts into bounded UI automation.
+    if ((Engine.legacyMediaEnabled() || (youtubeVideo && play)) && uiPackage != null && MediaActionService.request(uiPackage, query, play)) {
       return if (play) "I'll search and try to start matching playback." else "I'll enter the search for you."
     }
     if (play && app !in setOf("spotify", "youtube music", "youtube", "youtube morphe", "netflix", "twitch")) {
