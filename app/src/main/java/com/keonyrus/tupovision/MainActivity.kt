@@ -89,7 +89,7 @@ class MainActivity : ComponentActivity() {
   private suspend fun requestWearablesPermission(permission: Permission): PermissionStatus =
       permissionMutex.withLock {
         if (permissionInFlight) return@withLock PermissionStatus.Denied
-        suspendCancellableCoroutine { continuation ->
+        suspendCancellableCoroutine<PermissionStatus> { continuation ->
           permissionInFlight = true
           permissionContinuation = continuation
           continuation.invokeOnCancellation { if (permissionContinuation === continuation) permissionContinuation = null }
